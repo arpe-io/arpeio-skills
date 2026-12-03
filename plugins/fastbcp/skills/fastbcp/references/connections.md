@@ -216,19 +216,23 @@ holds `#` or `\`.
 
 ## SQL Server backup files (`backup_mssql`, 1.5+)
 
-Reads a table straight from SQL Server **full and differential backups** (`.bak`), without restoring them and without any
-SQL Server instance. The backup is read in place (random access by page), never loaded in memory, so
+Reads a table straight from SQL Server **full, differential and log backups** (`.bak`, and `.trn` since 1.7.5), without
+restoring them and without any SQL Server instance. The backup is read in place (random access by page), never loaded in memory, so
 backups much larger than the RAM work.
 
 - `--server`: the **directory** holding the backups (`D:\Backups\MSSQL`, `/var/opt/mssql/backup`).
 - `--database`: the **backup files** in that directory: a file name, a pattern (`*`, `?`), or a `;` list, in any
-  order. Before 1.6.7, they had to be one backup.
+  order. Before 1.6.7, they had to be one backup. Since 1.7.5, [log backups](#log-backups-175) (`.trn`) named here are
+  applied, and entries can be paths, relative to `--server` or absolute, with `**` for any number of subdirectories,
+  as for `backup_rman` ("Naming the pieces" below); each entry must match a file.
 - **No database credentials**: `--trusted` is not used; `--user` and `--password` only serve for
   [encrypted backups](#encrypted-backups-166); `--sourceconnectstring` only sets driver options. The
   driver is licensed like the other ADBC FastDrivers (see environment.md, "License").
 - Use **1.5.1+** (ArpeMSBackup 0.1.7): 1.5.0 fails on some backups and columnstore tables (see
   troubleshooting.md). Prefer **1.7.0** (ArpeMSBackup 0.3.1): up to 1.6.8, PAGE-compressed tables with large page
-  dictionaries and typed `xml` columns fail, or read wrong values (below).
+  dictionaries and typed `xml` columns fail, or read wrong values (below). With clustered columnstore tables, use
+  **1.7.4+** (ArpeMSBackup 0.8.1): up to 1.7.3, a `char` / `varchar` column could read wrong values, and deleted rows
+  could come back on a database with accelerated database recovery.
 - Backups read: full and copy-only full, uncompressed or compressed with **MS_XPRESS** or **ZSTD**
   (not QAT_DEFLATE), any `BLOCKSIZE` / `MAXTRANSFERSIZE`, SQL Server **2017, 2019, 2022, 2025**
   (Windows or Linux), several data files and filegroups.
@@ -236,7 +240,8 @@ backups much larger than the RAM work.
   (`--database "tpch_*.bak"`) or a `;` list (`"tpch_1.bak;tpch_2.bak;tpch_3.bak"`), in any order. An
   incomplete set, stripes of different backups or a lone stripe are refused, naming the missing stripes.
 - A file holding several backups (`WITH NOINIT`): the [latest version](#differential-backups-167) it holds is
-  read. Before 1.6.7, its last full backup, differentials ignored. Log backups are never applied.
+  read. Before 1.6.7, its last full backup, differentials ignored. Log backups written to it are applied with the
+  `.trn` files of the chain, or `FASTBCP_APPLY_SOURCEDB_LOGS=true` (1.7.5+, [below](#log-backups-175)); before, never.
 - Tables: heaps, clustered indexes, partitions, ROW / PAGE compression, LOBs (`(n)varchar(max)`,
   `varbinary(max)`, `text`, `ntext`, `image`, row-overflow), `xml`, sparse and persisted computed
   columns, and **clustered columnstore** (archive compression and open delta store included).
@@ -256,8 +261,8 @@ backups much larger than the RAM work.
 - Source: `--sourceschema` + `--sourcetable`, or a `--query` limited to
   `SELECT * | col1, col2, … FROM [schema.]table` (no filter).
 - Parallel methods: `None` or `Physical` only (`Physical` resolves to `Pages`, see parallelism.md).
-- Consistency: a backup taken while the database was being written is read as its pages are; the
-  transaction log in the backup is not replayed. A differential too: taken during writes, it can give other
+- Consistency: without log backups, a backup taken while the database was being written is read as its pages are;
+  the transaction log in the backup is not replayed, unless `FASTBCP_APPLY_SOURCEDB_LOGS=true` (1.7.5+). A differential too: taken during writes, it can give other
   rows than a `RESTORE` of the same backups. For an exact image, back up while the table is quiet.
 - Parquet types: since 1.6.5, the same Parquet as `adbc_mssql`, values and schema: `time(7)` and, since
   1.6.2, `datetime2(7)` and `datetimeoffset(7)` as microseconds, `geography` / `geometry` as WKB with
@@ -276,7 +281,7 @@ backups much larger than the RAM work.
   pages together), with unbuffered reads (`FILE_FLAG_NO_BUFFERING` / `O_DIRECT`), which helps most on a server
   whose memory is in use; `ARPEMSBACKUP_DIRECT_IO=0` goes back to the file cache. The data is also read faster
   (`orders_page`, 15M rows, PAGE + ZSTD, `-m Physical -p 4`, index saved: 1.75 s against 2.35 s with 1.7.0). An
-  index saved by 1.7.0 is still reused.
+  index saved by 1.7.0 is still reused. Since 1.7.3 (ArpeMSBackup 0.8.0), compressed full backups open faster.
 
 ### Differential backups (1.6.7+)
 
@@ -337,6 +342,91 @@ older version), a pattern also matching a file that is not a backup (without tha
 a restored copy (the newest of the two, whichever database it is: prefer a narrower `--database`).
 
 The first export from each backup reads its structure once more, as the format of the index changed.
+
+### Log backups (1.7.5+)
+
+Name the log backups (`.trn`) in `--database` with the full backup they follow, and its differential if any: the
+table is read **as it is at the end of the last log backup**. The log is replayed on the pages read, as a `RESTORE`
+does: a table updated, rebuilt, truncated, altered or even created after the full backup comes out as it is at the
+end. Still no restore and no SQL Server.
+
+```bash
+./FastBCP \
+  --connectiontype backup_mssql \
+  --server "/var/opt/mssql/backup" \
+  --database "sales_full.bak;sales_diff.bak;sales_log_*.trn" \
+  --sourceschema "dbo" \
+  --sourcetable "orders" \
+  --directory "/export/orders" \
+  --fileoutput "orders.parquet" \
+  --parallelmethod "Physical" \
+  --paralleldegree 8
+```
+
+| | |
+|---|---|
+| Log backups | The files named `*.trn` (any case) among the files `--database` names |
+| Chain | The log backups must follow one another and the backup read, in any order of the files. Those written to the file of the full backup (`BACKUP LOG` to the same file) are applied too |
+| Accelerated database recovery | The changes rolled back, and those of a transaction still open at the end of the log, are not read |
+| Encrypted log backups | Read with the [key of their certificate](#encrypted-backups-166), as the backup |
+| Parallel methods | `None` or `Physical` |
+
+**The log held in the `.bak` files.** A full or differential backup carries the log written while it was taken, and a
+`.bak` file can hold log backups written to it. Without `.trn` files, it is applied only with
+`FASTBCP_APPLY_SOURCEDB_LOGS=true` (1.7.5+; `true` / `false`, any case; another value stops the run at startup):
+
+| Files in `--database` | `FASTBCP_APPLY_SOURCEDB_LOGS` | The table is read |
+|---|---|---|
+| `.bak` only | Not set or `false` | As in the full backup and its differential (as up to 1.7.4) |
+| `.bak` only | `true` | At the end of the log the `.bak` files hold |
+| With `.trn` | Not set or `true` | At the end of the last log backup given |
+| With `.trn` | `false` | At the end of the last log backup given, with a warning |
+
+`adbc.arpemsbackup.restore_log=true` or `false` in `--sourceconnectstring` (1.7.4+) wins over the `.trn` files and over
+the variable. To read a table **without** the log: leave the `.trn` files out (`"*.bak"`, not `"*"`) and the variable
+unset, or `restore_log=false`. The FastBCP log says it at each export: `Backup log : applied
+(adbc.arpemsbackup.restore_log=true): the tables are read as at the end of the log` or `Backup log : not applied: …`.
+
+What cannot be replayed **fails the export, naming it**:
+
+- a table changed by a transaction still open at the end of the log (without accelerated database recovery): give the
+  log backup that holds its end,
+- a `CREATE`, `DROP` or `ALTER` still open at the end of the log,
+- a table loaded in bulk in the `BULK_LOGGED` recovery model,
+- the log of a database under TDE,
+- a log backup `WITH ENCRYPTION` without its key.
+
+#### Changes of a table (1.7.3+)
+
+Rather than the rows of a table, read **the changes committed in the log backups**, for an incremental load:
+`adbc.arpemsbackup.read_mode` in `--sourceconnectstring`, with the directory and the files as driver options (the
+list in double quotes, as it holds `;`), and no `--server` / `--database`:
+
+```bash
+./FastBCP \
+  --connectiontype backup_mssql \
+  --sourceconnectstring "adbc.arpemsbackup.path=/var/opt/mssql/backup;adbc.arpemsbackup.file=\"sales_full.bak;sales_log_1.trn;sales_log_2.trn\";adbc.arpemsbackup.read_mode=changes" \
+  --sourceschema "dbo" \
+  --sourcetable "orders" \
+  --directory "/export/orders_changes" \
+  --fileoutput "orders_changes.parquet" \
+  --parallelmethod "None"
+```
+
+| `read_mode` | Rows |
+|---|---|
+| `changes` | Every change, in commit order |
+| `net_changes` | One row per key, as it is at the end |
+| `deletes` | The keys deleted |
+
+- The rows start with four columns: `__action` (`I`, `U`, `D`), `__commit_lsn`, `__lsn`, `__commit_time`. Keep the
+  highest `__commit_lsn` for the next run.
+- The table needs a primary key. Whole rows are in the log for a table under Change Data Capture or replication, and
+  for a clustered columnstore with a primary key; the deletes of any table with a primary key are read.
+- Refused by name: no primary key, an update of a table that is not under Change Data Capture, a value stored out of
+  the row (LOB), `TRUNCATE` / `ALTER` / `SWITCH`, log backups that do not follow the backup read.
+- The log backups must be in files of their own. Parallel method `None` only. Never with the log applied
+  (`restore_log=true`, `FASTBCP_APPLY_SOURCEDB_LOGS=true`).
 
 ### Encrypted backups (1.6.6+)
 
@@ -414,7 +504,10 @@ instance: on a backup server, from an archive, or for a database that no longer 
 - Parquet types: the `adbc_oracle` mapping (NUMBER(p≤18,0) → int64, NUMBER(p,s) → decimal, NUMBER without
   precision → exact decimal text, DATE / TIMESTAMP(n) → timestamp with the unit of n, text → UTF-8).
 - Speed (docs, a 1M-row table, degree 8, open included): under 1 s from an uncompressed, LOW, MEDIUM or
-  HIGH backup; 6–7 s from a BASIC backup, or a HIGH backup of Oracle 19c.
+  HIGH backup; 6–7 s from a BASIC backup, or a HIGH backup of Oracle 19c. Since 1.7.2 (ArpeOraBackup 0.4.0),
+  compressed backups open faster: 14.1 s against 47.8 s (Oracle 19c, BASIC, 15M rows, `Physical` on 4 threads); the
+  first export from each RMAN backup after the upgrade reads its structure once more. 1.7.2 also fixes tables
+  missing from some backups of a 19c pluggable database.
 
   ```bash
   ./FastBCP \

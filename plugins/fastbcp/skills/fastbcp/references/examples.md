@@ -303,6 +303,55 @@ any order and whatever the files are called. Older backups can match the pattern
 only its name. An encrypted differential adds `--sourceuser` and `--sourcepassword`, as above. If a backup that could be
 the newest cannot be used, the export fails and names it (see connections.md).
 
+## Full backup + log backups → Parquet, the table at the end of the log (1.7.5+)
+
+```bash
+./FastBCP \
+  --connectiontype "backup_mssql" \
+  --server "/var/opt/mssql/backup" \
+  --database "sales_full.bak;sales_diff.bak;sales_log_*.trn" \
+  --sourceschema "dbo" \
+  --sourcetable "orders" \
+  --directory "/export/orders" \
+  --fileoutput "orders.parquet" \
+  --parallelmethod "Physical" \
+  --paralleldegree 8
+```
+
+```powershell
+.\FastBCP.exe `
+  --connectiontype "backup_mssql" `
+  --server "D:\Backups\MSSQL" `
+  --database "sales_full.bak;sales_log_*.trn" `
+  --sourceschema "dbo" `
+  --sourcetable "orders" `
+  --directory "D:\export\orders" `
+  --fileoutput "orders.parquet" `
+  --parallelmethod "Physical" `
+  --paralleldegree 8
+```
+
+The table comes out as it is at the end of the last log backup, in any order of the files. Without a differential, the
+log backups follow the full backup. To read the log the `.bak` file holds without `.trn` files, set
+`FASTBCP_APPLY_SOURCEDB_LOGS=true` (bash `export FASTBCP_APPLY_SOURCEDB_LOGS=true`, PowerShell
+`$env:FASTBCP_APPLY_SOURCEDB_LOGS = "true"`) before the run.
+
+## Changes of a table from log backups → Parquet, incremental load (Linux, 1.7.3+)
+
+```bash
+./FastBCP \
+  --connectiontype "backup_mssql" \
+  --sourceconnectstring "adbc.arpemsbackup.path=/var/opt/mssql/backup;adbc.arpemsbackup.file=\"sales_full.bak;sales_log_1.trn;sales_log_2.trn\";adbc.arpemsbackup.read_mode=changes" \
+  --sourceschema "dbo" \
+  --sourcetable "orders" \
+  --directory "/export/orders_changes" \
+  --fileoutput "orders_changes.parquet" \
+  --parallelmethod "None"
+```
+
+`net_changes` gives one row per key as it is at the end, `deletes` the keys deleted. Keep the highest `__commit_lsn` for
+the next run. Rules: connections.md, "Changes of a table".
+
 ## Oracle RMAN backup → Parquet, no restore, Physical (Linux, 1.6.0+)
 
 ```bash

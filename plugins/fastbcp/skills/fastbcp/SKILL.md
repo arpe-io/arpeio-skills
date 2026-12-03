@@ -1,6 +1,6 @@
 ---
 name: fastbcp
-description: Build, fix, explain or run FastBCP command lines. FastBCP (by arpe.io) is a high-performance bulk export tool that reads from SQL Server, PostgreSQL, Oracle, MySQL, SAP HANA, Teradata, Netezza, IBM Db2, ClickHouse, ODBC/OLE DB sources (including arpe.io ADBC drivers) or straight from SQL Server backup files (.bak, full and differential, encrypted or TDE ones included) and Oracle RMAN backup sets (full and incremental) without restoring them, and writes CSV, TSV, Parquet, JSON, BSON, Excel or gzip files to local disk, UNC shares or cloud storage (S3, Azure Blob, ADLS Gen2, GCS, OneLake). Use when the user mentions FastBCP, or wants to bulk export / extract / unload a database table or query to files or to object storage, choose a parallel export method, or troubleshoot a FastBCP run.
+description: Build, fix, explain or run FastBCP command lines. FastBCP (by arpe.io) is a high-performance bulk export tool that reads from SQL Server, PostgreSQL, Oracle, MySQL, SAP HANA, Teradata, Netezza, IBM Db2, ClickHouse, ODBC/OLE DB sources (including arpe.io ADBC drivers) or straight from SQL Server backups (full, differential and log backups, .bak and .trn files, encrypted or TDE ones included; the table as at the end of the log, or only its changes) and Oracle RMAN backup sets (full and incremental) without restoring them, and writes CSV, TSV, Parquet, JSON, BSON, Excel or gzip files to local disk, UNC shares or cloud storage (S3, Azure Blob, ADLS Gen2, GCS, OneLake). Use when the user mentions FastBCP, or wants to bulk export / extract / unload a database table or query to files or to object storage, choose a parallel export method, or troubleshoot a FastBCP run.
 ---
 
 # FastBCP
@@ -11,7 +11,7 @@ query) → one output file, or one file per parallel chunk / partition.
 Goal: produce **one correct, copy-pasteable command** for the user's OS and shell, built only from
 documented parameters. Never invent hosts, credentials, table or column names, or paths: ask.
 
-Facts below reflect FastBCP **1.7.1**. Detailed references (load only what you need):
+Facts below reflect FastBCP **1.7.5**. Detailed references (load only what you need):
 
 | Need | File |
 |---|---|
@@ -31,10 +31,15 @@ https://fastbcp-docs.arpe.io/latest/llms-full.txt (whole documentation in one fi
 When you can run commands, run `./FastBCP --version` (Windows: `.\FastBCP.exe --version`) before
 building a command; otherwise ask for the version when it matters (a rejected flag, an unexpected error).
 
-- **1.7** → use this skill as is. 1.7.1 changes nothing in FastBCP's own code; it bundles newer ADBC drivers
-  (troubleshooting.md, version notes). On 1.7.0: `adbc_db2` refuses a database with a single-byte code page
-  (ISO-8859-15, 850, windows-1252), `adbc_oracle` fails with ORA-12650 against a server that allows only AES-128 /
-  AES-192 or SHA-384 / SHA-512, and `backup_mssql` indexes a compressed backup in two passes. Recommend **1.7.1**.
+- **1.7** → use this skill as is, and recommend **1.7.5**. SQL Server log backups (`.trn` in the `backup_mssql`
+  `--database`, applied), `FASTBCP_APPLY_SOURCEDB_LOGS`, and paths and `**` in that `--database` need **1.7.5**
+  (before, name `.bak` files of the `--server` directory only); `adbc.arpemsbackup.restore_log` needs 1.7.4; the
+  changes of a table (`adbc.arpemsbackup.read_mode`) 1.7.3. Up to 1.7.3, a `backup_mssql` clustered columnstore can
+  read wrong `char` / `varchar` values, and deleted rows can come back on a database with accelerated database
+  recovery; up to 1.7.1, `backup_rman` can miss tables of a 19c pluggable database (troubleshooting.md, version
+  notes). On 1.7.0: `adbc_db2` refuses a database with a single-byte code page (ISO-8859-15, 850, windows-1252),
+  `adbc_oracle` fails with ORA-12650 against a server that allows only AES-128 / AES-192 or SHA-384 / SHA-512, and
+  `backup_mssql` indexes a compressed backup in two passes.
 - **1.6** → no `adbc_db2` (Db2 goes through `odbc` and IBM's driver); write values in their documented case; a
   wrong value in a YAML `--config` is silently ignored. Recommend **1.7.0** for an Oracle `--query` holding `#` or
   `\` (silently altered), IBM's Db2 ODBC driver on a Windows with a decimal comma (`DECIMAL` × 10^scale), or a
@@ -68,7 +73,9 @@ building a command; otherwise ask for the version when it matters (a rejected fl
    or `--sourceconnectstring`). See connections.md. IBM Db2 to Parquet (1.7+): `adbc_db2`,
    `--server "host[:port]"` (port 50000 by default), `--database` required, `--user` / `--password`.
    A SQL Server `.bak` file (1.5+): `backup_mssql`, `--server` = backup directory, `--database` = backup file, pattern or `;` list, no credentials; a full backup
-   and its differential (1.6.7+): name both, or a pattern matching them; for an encrypted or TDE backup
+   and its differential (1.6.7+): name both, or a pattern matching them; its log backups (1.7.5+): add the `.trn`
+   files, `"sales_full.bak;sales_log_*.trn"`, for the table at the end of the last one; paths and `**` (1.7.5+) as
+   for `backup_rman`; for an encrypted or TDE backup
    (1.6.6+), `--sourceuser` = file of the certificate's private key, `--sourcepassword` = its password, if any.
    Oracle RMAN backup pieces
    (1.6.0+): `backup_rman`, `--server` = directory of the pieces, `--database` = their names or patterns
@@ -134,7 +141,10 @@ capped at core count; `-N` = cores/N) and decide on `--merge` (see parallelism.m
 - `backup_mssql`: no database credentials; a striped backup needs every stripe (pattern or `;` list);
   `--query` only as `SELECT * | columns FROM [schema.]table`, no `WHERE`. A TDE or encrypted backup needs
   the private key of the certificate (1.6.6+): never guess the key file or its password, ask.
-- `backup_mssql` (1.6.7+) reads the **latest version** the files hold, the whole table, never only what changed.
+- `backup_mssql` (1.6.7+) reads the **latest version** the files hold, the whole table; with log backups (1.7.5+),
+  as it is at the end of the last one. A pattern such as `"*"` also applies the `.trn` files it matches: write
+  `"*.bak"` to read without the log. What the log cannot replay fails the export, naming it. Only what changed, for
+  an incremental load: `adbc.arpemsbackup.read_mode` (1.7.3+, connections.md, "Log backups"), method `None`.
   A backup that could be the newest and cannot be used fails the export, naming it. Before proposing
   `FASTBCP_BACKUP_RESTORE_MODE=best_effort` or `FASTBCP_BACKUP_RESTORE_POINT=full`, say that they can read
   **older rows**: first fix the files named in the error. Details and the upgrade table: connections.md.

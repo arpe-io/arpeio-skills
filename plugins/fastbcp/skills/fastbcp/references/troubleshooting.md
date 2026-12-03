@@ -3,7 +3,7 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel Debug` and a recognisable `--runid`.
-2. Check `--version` against the features used. `adbc_db2` and case-insensitive values need 1.7; `backup_mssql` needs 1.5, differential backups 1.6.7; `Physical`, `adbc_teradata`
+2. Check `--version` against the features used. `adbc_db2` and case-insensitive values need 1.7; `backup_mssql` needs 1.5, differential backups 1.6.7, log backups (`.trn`) and paths in its `--database` 1.7.5, `adbc.arpemsbackup.restore_log` 1.7.4 and `adbc.arpemsbackup.read_mode` 1.7.3; `Physical`, `adbc_teradata`
    and `FASTBCP_TTU_PATH` need 1.4; `DBPartition`, `adbc_oracle`, `adbc_netezza`, `FASTBCP_DBPARTITION_TARGET_MODE` and
    `AZURE_STORAGE_SAS_URL` need 1.3.
 3. Test the connection with a tiny query, e.g. `--query "SELECT 1 AS x"` with method `None`.
@@ -85,7 +85,7 @@
 | `page … is under the previous database encryption key` | Uncompressed backup of a TDE database taken while its key was being changed. Take it again after the change, or `WITH COMPRESSION` |
 | `truncated or damaged backup` (1.6.6+) | The data of the backup ends past the end of the file: copy it again. It failed before too, later in the export |
 | An export hangs on a damaged or crafted `.bak` (1.6.5 and older) | Fixed in 1.6.6: it now stops with an error |
-| `Backup index not saved: …` (1.6.6+) | A warning, the export still runs, but every run indexes the backup again. Set `FASTBCP_INDEX_DIR` to a writable directory, or change the `index_dir` option if `--sourceconnectstring` sets one |
+| `Backup index not saved: …` (1.6.6+) | A warning, the export still runs, but every run indexes the backup again. Set `FASTBCP_INDEX_DIR` to a writable directory, or change the `index_dir` option if `--sourceconnectstring` sets one. In a container (user uid 10001): a new Docker named volume is owned by root, change its owner once (environment.md, "Backup sources in a container"); on Kubernetes, `securityContext.fsGroup: 10001` |
 | `FASTBCP_INDEX_DIR` stops the run at startup (Windows) | The path must be fully qualified: `C:\index` or `\\server\share\index`, not `C:index` or `\index` |
 | `backup_mssql` refuses the table: `json` or `vector(n, float16)` column (1.6.5+) | List the other columns in `--query`, or use `adbc_mssql` |
 | `backup_mssql` with CSV output, a `WHERE` in `--query`, or credentials | Parquet only; `--query` is limited to `SELECT * \| columns FROM [schema.]table`; no `--trusted`, and `--user` / `--password` are the certificate key of an encrypted backup, not a login |
@@ -95,11 +95,18 @@
 | `corrupt page dictionary` (`backup_mssql`, 1.6.8 and older) | PAGE-compressed pages whose values share no common prefix (hashes, codes). Fixed in 1.7.0: upgrade. Such tables could also lose rows without an error: export them again with 1.7.0 |
 | `BINXML token 0xEA is not supported` (`backup_mssql`, 1.6.8 and older) | An `xml` column typed by an XML schema collection. Read since 1.7.0, values written as SQL Server returns them: upgrade |
 | `backup_mssql` `xml` text differs from SQL Server's (carriage returns, TAB / LF / CR in attribute values; 1.6.8 and older) | Since 1.7.0 written as SQL Server writes it: `&#x0D;`, and `&#x09;` / `&#x0A;` / `&#x0D;` in attribute values. Upgrade |
-| `backup_mssql` export differs from the live table | The backup is read as its pages are: the log in the backup is not replayed, a differential taken during writes included, and log backups are not applied. Before 1.6.7, differentials are not applied either |
+| `backup_mssql` export differs from the live table | Without log backups, the backup is read as its pages are: the log in the backup is not replayed, a differential taken during writes included. Since 1.7.5, add the `.trn` files to `--database` for the table at the end of the last log backup, or set `FASTBCP_APPLY_SOURCEDB_LOGS=true` for the log the `.bak` files hold. Before 1.6.7, differentials are not applied either |
+| `--database "*"` gives newer rows after upgrading to 1.7.5 | The pattern also matches the `.trn` files of the directory, which are now applied. Write `"*.bak"` to read without the log |
+| The log is applied although `FASTBCP_APPLY_SOURCEDB_LOGS=false` (1.7.5+) | `.trn` files in `--database` are applied whatever the variable says (with a warning). Leave them out, or set `adbc.arpemsbackup.restore_log=false` in `--sourceconnectstring` |
+| `FASTBCP_APPLY_SOURCEDB_LOGS` stops the run at startup | Its value must be `true` or `false` (any case) |
+| An export with log backups fails, naming a transaction, a bulk load or the log of a TDE database (1.7.5+) | What the log cannot replay fails the export. A transaction still open at the end of the log: give the log backup that holds its end. A `BULK_LOGGED` bulk load, the log of a TDE database, a `CREATE` / `DROP` / `ALTER` still open: read without the log (leave the `.trn` files out). An encrypted log backup: give the key of its certificate |
+| `adbc.arpemsbackup.read_mode` refused (1.7.3+) | The table needs a primary key; an update of a table not under Change Data Capture, a LOB stored out of the row, `TRUNCATE` / `ALTER` / `SWITCH` and log backups that do not follow the backup read are refused by name. Use `--parallelmethod None`, log backups in files of their own, and no log applied (`restore_log=true`, `FASTBCP_APPLY_SOURCEDB_LOGS=true`) |
+| `backup_mssql` clustered columnstore: wrong `char` / `varchar` values, or deleted rows back on a database with accelerated database recovery (1.7.3 and older) | Fixed in 1.7.4 (ArpeMSBackup 0.8.1): upgrade and export those tables again |
+| `backup_rman`: tables missing from a backup of a 19c pluggable database (1.7.1 and older) | Fixed in 1.7.2 (ArpeOraBackup 0.4.0): upgrade |
 | `<method> method is not available with connection type backup_rman` | Use `--parallelmethod None` or `Physical` |
 | `backup_rman` refuses the backup | Encrypted backup set (`SET ENCRYPTION`), an incomplete multi-piece set (the message names the missing piece), a non-default block size tablespace, or a big-endian platform's backup. Up to 1.6.7, an incremental level 1 set too (`is an incremental level 1 backup`): upgrade to 1.6.8 and give the whole chain, or give the full or level 0 pieces only |
 | `… its parent is not among the files given: a backup of this file with … is needed` (`backup_rman`, 1.6.8+) | An incremental backup without its level 0, or without a level in between: add the missing backups to `--database` (`"l0/*;l1/**"`, or `"**"` for every subdirectory of `--server`). `FASTBCP_BACKUP_RESTORE_MODE=best_effort` reads the version before the hole, `FASTBCP_BACKUP_RESTORE_POINT=full` the level 0 only: both give older rows |
-| `Backup files: no file matches '…' in …` / `'…' is not a file or a directory in …` (`backup_rman`, 1.6.8+) | An entry of `--database` matches nothing: check its spelling and the directory. Every entry must match at least one file. Up to 1.6.7, any entry with a `/` gave `no file matches`: upgrade, or name the pieces in `--server` only |
+| `Backup files: no file matches '…' in …` / `'…' is not a file or a directory in …` (`backup_rman` 1.6.8+, `backup_mssql` 1.7.5+) | An entry of `--database` matches nothing: check its spelling and the directory. Every entry must match at least one file. Up to 1.6.7, any entry with a `/` gave `no file matches`: upgrade, or name the pieces in `--server` only |
 | `Backup files: … has a ';' in its path` (`backup_rman`, 1.6.8+) | `;` separates the entries: rename the file or directory |
 | `Backup files : cannot list …: the backups below it, if any, are not read` (warning, 1.6.8+) | A subdirectory reached by `**` cannot be read by the account running FastBCP: grant it read access, or leave it out |
 | An export that worked with 1.6.7 fails on an RMAN backup (1.6.8+) | A backup set without its last piece, or a table truncated then its tablespace backed up alone, is now refused instead of read wrong. Give the whole set; see "Upgrading from 1.6.7" in connections.md |
@@ -172,6 +179,19 @@ https://fastbcp-docs.arpe.io/latest/datatypes-conversion/overview
 - **1.6.5**: `backup_mssql` writes the same Parquet as `adbc_mssql` (`geography`, `geometry`, `vector`,
   `time(7)`, `sql_variant` change: check the pipelines reading them); far less memory on wide clustered
   columnstore tables; `json` and `vector(n, float16)` refused; `FASTBCP_UID_STRING_CASING` applies.
+- **1.7.5**: `backup_mssql` applies the log backups (`.trn`) named in `--database`: the table as it is at the end of the
+  last one (**`--database "*"` now also applies the `.trn` files it matches**: `"*.bak"` reads without the log);
+  `FASTBCP_APPLY_SOURCEDB_LOGS` applies the log the `.bak` files hold; its `--database` takes paths and `**` as
+  `backup_rman`, each entry must match a file. Doc Wizard: log backups in `--database`.
+- **1.7.4**: `backup_mssql` (ArpeMSBackup 0.8.1): the table at the end of the log with
+  `adbc.arpemsbackup.restore_log=true` in `--sourceconnectstring`. Fixed: **a `char` / `varchar` column of a clustered
+  columnstore could read wrong values, and deleted rows of a columnstore could come back on a database with accelerated
+  database recovery**: export those tables again.
+- **1.7.3**: `backup_mssql` (ArpeMSBackup 0.8.0): the changes of a table read from the log backups,
+  `adbc.arpemsbackup.read_mode` = `changes`, `net_changes` or `deletes`; compressed full backups open faster.
+- **1.7.2**: `backup_rman` (ArpeOraBackup 0.4.0): compressed backups open faster (14.1 s against 47.8 s, 15M rows);
+  fixed: some tables could be missing from a backup of a 19c pluggable database. The first export from each RMAN
+  backup after the upgrade reads its structure once more.
 - **1.7.1**: FastBCP's own code unchanged; every ADBC driver updated. `backup_mssql` (ArpeMSBackup 0.5.0): a
   compressed backup indexed in one pass with unbuffered reads (`ARPEMSBACKUP_DIRECT_IO=0` goes back to the file
   cache), data read faster, an index saved by 1.7.0 still reused. `adbc_mssql` (ArpeMSSQL 0.8.4): full server
