@@ -57,7 +57,10 @@ Image `arpeio/fastbcp`:
 - Tags: `latest`, or `vX.Y.Z` (pin a version in production).
 - Base image `debian:trixie-slim`; entrypoint `/usr/local/bin/FastBCP`.
 - Volumes: `/config` (settings), `/data`, `/work`, `/logs`.
-- Pass the **license content** with `--license`, not a host path.
+- Pass the **license content** with `--license`, not a host path (or mount the file, e.g. from a Kubernetes Secret,
+  and give its path in the container).
+- Runs as user `fastbcp` (uid / gid **10001**), working directory `/work`. The entrypoint is the binary, with no
+  shell: environment variables in arguments are not expanded inside the container.
 
 ```bash
 export licenseContent=$(cat ./FastBCP.lic)
@@ -83,6 +86,43 @@ docker run --rm \
   and keep the license out of shell history.
 - `docker run --rm arpeio/fastbcp:latest` with no arguments prints the help.
 
+### Backup sources in a container
+
+For `backup_mssql` / `backup_rman`, mount the backups **read-only** and give the index of the backups a volume of its
+own (`FASTBCP_INDEX_DIR`, 1.6.6+), so the next exports open them in milliseconds. The index directory must be
+writable by uid 10001: a new Docker named volume is owned by root, so change its owner once, or every run warns
+`Backup index not saved` and indexes the backups again.
+
+```bash
+docker volume create fastbcp-index
+docker run --rm --user root --entrypoint chown \
+  -v fastbcp-index:/index \
+  arpeio/fastbcp:latest 10001:10001 /index
+docker run --rm \
+  -v /var/opt/mssql/backup:/backups:ro \
+  -v fastbcp-index:/index \
+  -v fastbcp-data:/data \
+  -e FASTBCP_INDEX_DIR=/index \
+  arpeio/fastbcp:latest \
+  --connectiontype "backup_mssql" --server "/backups" --database "tpch_test_*.bak" \
+  --sourceschema "dbo" --sourcetable "orders" --directory "/data/orders" \
+  --fileoutput "orders.parquet" --parallelmethod "Physical" --paralleldegree 4 \
+  --license "$licenseContent"
+```
+
+With log backups (1.7.5+), add them to `--database`: `"sales_full.bak;sales_log_*.trn"`.
+
+**Kubernetes** (docs, "Kubernetes" page): run FastBCP as a `Job` (`backoffLimit: 0`, `restartPolicy: Never`) or a
+`CronJob`. Mount the license from a Secret as a file (`--license /secrets/fastbcp/FastBCP.lic`); pass the
+database credentials as environment variables from a Secret and write them `$(DB_USER)` / `$(DB_PASSWORD)` in
+`args` (Kubernetes expands them; there is no shell); quote numbers and booleans in `args`. Cloud credentials:
+`envFrom` a Secret (`S3_ENDPOINT` for S3-compatible storage). Backup sources: the backup share as a read-only
+`PersistentVolumeClaim` (`ReadOnlyMany`), the index on its own claim, `FASTBCP_INDEX_DIR=/index`, and
+`securityContext.fsGroup: 10001` so that uid 10001 can write it. FastBCP does not read secret stores itself:
+External Secrets Operator (fills the Kubernetes Secret, the Job is unchanged), the Secrets Store CSI Driver (a
+`csi` volume) or the Vault Agent Injector (a file in `/vault/secrets`, with `agent-pre-populate-only: "true"` so
+the Job completes; the agent writes the file name in lowercase) bring the license to the pod.
+
 The same image is used by the Airflow (DockerOperator) and Kestra (Docker Run) integrations. A
 PostgreSQL extension, `pg_fastbcp`, can also run FastBCP from SQL (PG 15–18).
 
@@ -101,6 +141,7 @@ PostgreSQL extension, `pg_fastbcp`, can also run FastBCP from SQL (PG 15–18).
 | `FASTBCP_INDEX_DIR` | driver default | `backup_mssql`, `backup_rman` (1.6.6+): directory of the backup index, for an account without a usable home. Must be fully qualified: on Windows, `C:index` and `\index` stop the run at startup. Need not exist. `index_dir` in `--sourceconnectstring` wins. Default: `%LOCALAPPDATA%\ArpeMSBackup\index` and `ArpeOraBackup\index` on Windows, `$XDG_CACHE_HOME/arpemsbackup/index` or `~/.cache/arpemsbackup/index` (same with `arpeorabackup`) on Linux |
 | `FASTBCP_BACKUP_RESTORE_POINT` | `latest` | `backup_mssql` (1.6.7+) and `backup_rman` (1.6.8+). `latest`: `backup_mssql` reads the newest full backup and the newest differential taken from it; `backup_rman`, per datafile, the newest full or level 0 and the incremental backups on it. `full`: `backup_mssql`, the last full backup of one backup, differentials ignored and several backups refused, as up to 1.6.6; `backup_rman`, the most recent full or level 0 of each datafile, incrementals ignored. So possibly older rows. Another value stops the run at startup. `adbc.arpemsbackup.restore_point` / `adbc.arpeorabackup.restore_point` in `--sourceconnectstring` wins |
 | `FASTBCP_BACKUP_RESTORE_MODE` | `strict` | `backup_mssql` (1.6.7+) and `backup_rman` (1.6.8+): `strict` fails the export on a backup that could be the newest and cannot be used, naming it; `best_effort` skips it and reads the newest usable version, however old (a warning at each export; what was skipped goes to the standard error output only). Another value stops the run at startup. `adbc.arpemsbackup.restore_mode` / `adbc.arpeorabackup.restore_mode` in `--sourceconnectstring` wins |
+| `FASTBCP_APPLY_SOURCEDB_LOGS` | `false` | `backup_mssql` (1.7.5+): `true` applies the log the `.bak` files hold (written during the backup, or log backups written to the file): the table at the end of that log. `.trn` files in `--database` are applied whatever it says (`false` warns). `true` / `false` in any case; another value stops the run at startup. `adbc.arpemsbackup.restore_log` in `--sourceconnectstring` (1.7.4+) wins. Never with `adbc.arpemsbackup.read_mode` |
 | `FASTBCP_ADBC_BATCHCELLS` | `500000` | ADBC fetch batch size, in cells |
 | `FASTBCP_ADBC_ENCRYPTION`, `FASTBCP_ADBC_DATA_INTEGRITY` | negotiated | Oracle ADBC network encryption / integrity override |
 | `ARPEIO_ADBC_LICENCE`, `ARPEIO_ADBC_LICENCE_FILE` | not set | ADBC driver license content / file; overrides the ADBC block of the FastBCP license file |
