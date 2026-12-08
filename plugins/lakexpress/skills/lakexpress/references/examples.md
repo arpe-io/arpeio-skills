@@ -1,4 +1,4 @@
-# LakeXpress – Examples (0.6.8)
+# LakeXpress – Examples (0.6.16)
 
 Entry names (`lxdb_postgres`, `source_postgres`, `source_mssql`, `source_oracle`, `s3_01`, `gcs_01`,
 `azure_01`, `onelake_01`, `snowflake_prod`, …) are keys of `credentials.json` (credentials.md). Linux
@@ -181,9 +181,31 @@ Dataset `lx_tpch_1`. Without `--publish_method internal` and a pattern: external
   --publish_target glue_catalog \
   --publish_database_name analytics \
   --publish_table_pattern "{schema}_{table}" \
-  --fastbcp_table_config "SALES.ORDERS:Rowid::8" \
+  --fastbcp_table_config "SALES.ORDERS:Physical::8" \
   --n_jobs 4 \
   --fastbcp_p 4
+```
+
+`Physical` on Oracle needs `SELECT_CATALOG_ROLE` for the source user (credentials.md).
+
+## IBM Db2 → S3, parallel by key, Lz4Raw
+
+Db2 needs the ADBC block of the license; names in upper case; large tables stay on one stream unless a
+key-based method is set:
+
+```bash
+./LakeXpress config create \
+  --auth_file credentials.json \
+  --lxdb_auth_id lxdb_postgres \
+  --source_db_auth_id source_db2 \
+  --source_schema_name SALES \
+  --target_storage_id s3_01 \
+  --fastbcp_table_config "SALES.ORDERS:RangeId:ORDER_ID:8" \
+  --compression_type Lz4Raw \
+  --sync_id db2-sales \
+  --n_jobs 4
+
+./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id db2-sales
 ```
 
 ## Amazon Redshift internal tables
@@ -259,7 +281,7 @@ Dataset `lx_tpch_1`. Without `--publish_method internal` and a pattern: external
 
 `sales.orders` must have a primary key. `sales.order_items` (`append`): the first run replaces the
 table, each later run adds its rows. Other tables of `sales` are fully exported each run. Use
-LakeXpress 0.6.8 or later for incremental tables published to Snowflake (troubleshooting.md).
+LakeXpress 0.6.10 or later for incremental tables published to Snowflake or DuckLake (troubleshooting.md).
 
 ## Export now, publish later; resume; clean up
 

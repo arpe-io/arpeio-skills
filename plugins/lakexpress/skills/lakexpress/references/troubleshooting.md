@@ -1,4 +1,4 @@
-# LakeXpress – Troubleshooting and known 0.6.8 behaviours
+# LakeXpress – Troubleshooting and known 0.6.16 behaviours
 
 ## Known behaviours to plan around
 
@@ -6,7 +6,7 @@
 |---|---|
 | `config create` accepts a configuration with no `--output_dir` / `--target_storage_id`; every `sync` then fails (exit 10, `No output destination specified`) | Always give one of them; otherwise `config delete --confirm` and recreate |
 | Publish patterns are checked by `sync`, not by `config create` (exit 10, `Table pattern must include {table}` / `Invalid tokens … {table}`) | Table pattern contains `{table}`; schema pattern never does (all targets, not only Glue) |
-| An invalid `--incremental_table` (e.g. type `timestamp`) exits 10 but the configuration is already saved, without incremental tables | Fix the spec, `config delete --sync_id … --confirm`, create again |
+| An invalid `--incremental_table` (e.g. type `timestamp`) exits 10: nothing is created (0.6.14+). Before 0.6.14 the configuration was saved without its incremental tables and ran full exports | Fix the spec and create again; before 0.6.14, `config delete --sync_id … --confirm` first |
 | DuckDB LakeXpress DB before 0.6.2: `--incremental_table` entries are not saved (`Failed to create incremental table config: … 'lastrowid'`), `config create` still exits 0; the tables are then fully exported each run | Fixed in 0.6.2; before, use a PostgreSQL, SQL Server or SQLite LakeXpress DB for incremental syncs |
 | After a run with failed tables (exit 40), `sync` publishes the **latest completed run**, i.e. an earlier run if there is one (or nothing: `No completed export run found for publish`) | `sync --resume` first (it publishes once the run completes), or publish a given run: `'sync[publish]' --run_id <RUN_ID>` |
 | A run that crashed stays `running` and blocks the next ones (`… is already running`, exit 10) | `cleanup --sync_id … --status running` (try `--dry-run` first). Before 0.6.7 `cleanup` failed with `RUN_DELETE_FAILED` on a run that had exported at least one file: upgrade |
@@ -15,7 +15,7 @@
 | No table matches the schema / table filters: exit 44 and the run is recorded as `failed` (exit 0 before 0.6.2; in 0.6.0 the run also stayed `running` and blocked the next ones until `cleanup`) | Check `--source_schema_name` (case, patterns) and the source permissions |
 | A configuration cannot be changed | `config delete --confirm` + `config create`; incremental watermarks start again |
 | `--sub_path "daily/$(date +%Y%m%d)"` on `config create` is evaluated once and stored: every later sync writes to that same folder | For dated publish names use `{date}` / `{timestamp}` in the publish patterns; for a new storage folder per day, create a configuration per day |
-| `--fastbcp_table_config` entries without a valid integer degree are silently ignored | Always end with `:<degree>` (`orders:Ctid::4`) |
+| `--fastbcp_table_config` entries without a valid integer degree are silently ignored | Always end with `:<degree>` (`orders:Physical::4`) |
 | `--fastbcp_table_config` with an empty method (`orders:::4`) exported the table sequentially before 0.6.2 | 0.6.2+ keeps the automatic method with the given degree; before, name the method |
 | SQL Server, PostgreSQL and Teradata are extracted through ADBC since 0.6.3: some Parquet types change (timestamps with time zone become UTC timestamps, microseconds are kept, `jsonb` is text) | Expected (export.md); `"use_adbc": false` on the source keeps the native driver |
 | Oracle → Snowflake column types changed in 0.6.5 (`DATE` → `TIMESTAMP_NTZ(0)`, `TIMESTAMP(n)` → `TIMESTAMP_NTZ(n)`, `NUMBER` without precision → `NUMBER(38,18)`…). A full publish recreates its tables; a table kept across runs (incremental or row-level strategies) keeps its old types | Drop the table, or publish to a new schema, before the first run with 0.6.5 |
@@ -33,10 +33,21 @@
 | Fabric entry without `"fabric_target": "lakehouse"` uses the Fabric **Warehouse** publisher | Add it for the Lakehouse |
 | Snowflake external tables don't see new files | `ALTER EXTERNAL TABLE … REFRESH;`. Not for an incremental `append` table (0.6.8+): LakeXpress registers the files of each published run, and a full refresh would also register runs that were exported but not published |
 | Snowflake publishing stops before creating any table, with an error naming the stage URL and the storage `directory` (0.6.2+) | Make them the same folder (`DESC STAGE …`); a `directory` that is a parent of the stage URL is not accepted. `gcs://` / `azure://` on the Snowflake side match `gs://` / `abfss://` |
-| `--generate_metadata` with OneLake storage can write wrong paths in the CDM files | Check them, or omit the flag |
+| `--generate_metadata` with OneLake storage wrote the CDM files to a local `onelake:` folder (before 0.6.10) | Upgrade |
 | DuckLake publishes tables one at a time, whatever `--n_jobs` | Expected |
-| Incremental (query) export of a large table with `--fastbcp_p` > 1, 0.5.0 to 0.6.8: a physical method (`Ctid`, `Rowid`, `Physloc`) is replaced by `None` with a warning, so the table is read by a single thread on every run, the baseline included (before 0.5.0 the export failed) | Use a key-based method (`Ntile`, `RangeId`) in `--fastbcp_table_config`. Versions after 0.6.8 keep the physical method (they pass `--sourceschema` / `--sourcetable` with `--query`); on Oracle the incremental table then needs `SELECT_CATALOG_ROLE` like a full export |
-| Oracle, large table: `Error in retrieving RowID Chunks. The user must have SELECT_CATALOG_ROLE` with `ORA-00942` on `SYS.DBA_EXTENTS`; the table fails (exit 40 / 41) | The `Rowid` method reads the table's extents from `DBA_EXTENTS`, `DBA_SEGMENTS` and `DBA_OBJECTS` to build its `ROWID` ranges. `GRANT SELECT_CATALOG_ROLE TO <user>` (or `SELECT` on these three views), or avoid `Rowid`: `--fastbcp_table_config "SCHEMA.TABLE:None::1"`, a key-based method, or `--fastbcp_p 1` |
+| Incremental (query) export of a large table with `--fastbcp_p` > 1, 0.5.0 to 0.6.8: the physical method is replaced by `None` with a warning, so the table is read by a single thread on every run (before 0.5.0 the export failed) | 0.6.9+ keeps the physical method; on Oracle the incremental table then needs `SELECT_CATALOG_ROLE` like a full export. Before, use a key-based method (`Ntile`, `RangeId`) |
+| Oracle, large table (full or incremental, 0.6.9+): `Error in retrieving RowID Chunks. The user must have SELECT_CATALOG_ROLE` with `ORA-00942` on `SYS.DBA_EXTENTS`; the table fails (exit 40 / 41) | `Physical` on Oracle reads the table's extents from `DBA_EXTENTS`, `DBA_SEGMENTS` and `DBA_OBJECTS` to build its `ROWID` ranges. `GRANT SELECT_CATALOG_ROLE TO <user>` (or `SELECT` on these three views), or avoid it: `--fastbcp_table_config "SCHEMA.TABLE:None::1"`, a key-based method, or `--fastbcp_p 1` |
+| Large MySQL, MariaDB, SAP HANA, Teradata or Db2 table exported by one stream whatever `--fastbcp_p` | No physical method on these sources: set a key-based method per table (`SALES.ORDERS:RangeId:ORDER_ID:8`) |
+| `-p 0` / negative `--fastbcp_p` ran on one stream (before 0.6.16) | 0.6.16+ passes them to FastBCP (every core / cores ÷ N) |
+| FastBCP deprecation warning for `Ctid` / `Rowid` / `Physloc` (before 0.6.16) | 0.6.16+ sends `Physical`; the old names in `--fastbcp_table_config` still work and are sent as `Physical` |
+| `DataDriven` / `Timepartition` tables fail with `The files written for … are in N folders` (0.6.11 to 0.6.14, exit 41) | Upgrade to 0.6.15+ |
+| MotherDuck view or table over a `DataDriven` / `Timepartition` export: *No files found* (before 0.6.16); on cloud storage a `DataDriven` table held one value only | Upgrade to 0.6.16+ |
+| Rows sharing the second of `MAX(column)` exported late or never (timestamp watermarks, before 0.6.14) | 0.6.14+ keeps fractions of a second; existing watermarks keep working and the next run picks the rows up |
+| Old Parquet files stay next to new ones when a table's number of files changes, and readers double the rows (before 0.6.11) | 0.6.11+ deletes them after the export; files in an already exported incremental run folder must be deleted by hand |
+| Incremental run folder layout changed in 0.6.10 (`<schema>/<table>/<run folder>/`); files already exported stay in the old place | Expected. Snowflake `external` `append` tables of 0.6.8 / 0.6.9: reset the table's watermark and sync again (publishing.md) |
+| `--n_jobs` > 1, before 0.6.10: a failed table kept the status `running` and `--resume` said `No jobs to resume` | Upgrade |
+| `--n_jobs` > 1 and more than 100 tables, before 0.6.9: tables beyond 100 reported as failed (exit 40) though exported | Upgrade |
+| `--n_jobs` > 1 with a DuckDB LakeXpress DB and cloud storage, before 0.6.10: Snowflake external tables created on the stage root (every file) | Upgrade, then publish again |
 
 ## Doc errors (found in the 0.4 docs against the 0.4.10 code)
 
@@ -74,6 +85,7 @@
 | `--unbounded_number_type decimal_strict needs the ADBC driver` (exit 10) | Set `"use_adbc": true` on the Oracle source |
 | Oracle export fails naming a column and a value, with `decimal_strict` | The value does not fit `NUMBER(38,18)` (e.g. `1/3`, `1E-20`): use `varchar`, or `decimal` to let Snowflake round |
 | SQL Server export fails on the server certificate after upgrading to 0.6.2+ | The export now uses the entry's TLS settings: `"trust_server_certificate": true` for a self-signed certificate |
+| MotherDuck / DuckLake: *Unsupported compression codec "LZ4"* | Use `--compression_type Lz4Raw` (0.6.16+) or `Zstd`, not `Lz4` |
 | Teradata export through ADBC cannot connect | No TLS on port 443 and no TTU client: install TTU (or set `ARPETERADATA_TTU_PATH`), or `"use_adbc": false` |
 | Databricks `auth_mode: "oauth"` rejected | Use `"token"` (a service principal's token goes in `access_token`) |
 | Redshift publishing stops: no `iam_role` | Add the role ARN to the Redshift entry (before 0.6.2 it created empty tables and reported success) |
@@ -95,8 +107,18 @@
 | Linux binary: `libcrypto.so.3: version 'OPENSSL_3.3.0' not found` (0.4.5–0.4.6) | Upgrade to 0.4.7+ |
 | Oracle `ORA-12154` / `ORA-28000` / thick-mode library not found | Service name / account locked (`ALTER USER … ACCOUNT UNLOCK`) / `lib_dir` and `LD_LIBRARY_PATH`; 12.1+: remove `lib_dir` (thin mode) |
 | SAP HANA export fails in FastBCP | Set `HDBDOTNETCORE` to the runtime folder |
-| Snowflake: `no file of '<folder>' is registered in external table …` (0.6.8+) | An external `append` table created by an earlier version points at a single run folder and cannot take another run: drop the table and run the sync again; export a new baseline to rebuild it in full |
+| Snowflake: `no file of '<folder>' is registered in external table …`, or the publish stops saying the external table cannot take the run | An external `append` table created by an earlier version (before 0.6.10) cannot take a run of the current layout: reset the table's watermark (delete its `incremental_watermarks` row) and sync again; dropping the table alone is not enough |
 | Incremental watermark does not advance | No new rows (`SELECT MAX(column)` equals the watermark), or, with a publish target (0.6.8+), the table was not published: check the publish step and its failed tables |
+| An incremental table fails because its watermark lock is held (0.6.10+) | Another run is exporting it, or a crashed run left the lock: `lxdb locks`, then `lxdb release-locks --table_id <id> --confirm` |
+| A table fails with `Could not list the folder` / `Could not delete` (0.6.11+) | The storage credentials lack list / delete rights: S3 `s3:ListBucket` + `s3:DeleteObject`, GCS `Storage Object User`; then `sync --resume` |
+| Exit 48 | `--generate_metadata` could not describe some exported tables (named in the summary: source catalog read, primary key, file write). The data is exported and published |
+| Every export fails with `'ascii' codec can't decode byte …` on Linux (before 0.6.14) | No locale set (cron, systemd, `env -i`, minimal containers): set `LANG=C.UTF-8`, or upgrade |
+| Db2 / Netezza source: exit 13 before any connection | The license has no ADBC driver block (needed even with Netezza `"use_adbc": false`) |
+| Db2: exit 34 with `--fastbcp_dir_path` | That FastBCP is older than 1.7.0 (no `adbc_db2`): use the bundled one |
+| Db2 / Netezza: exit 10 on the source entry | `auth_mode` not `classic`, missing `server` / `database` / `username` / `password`, unknown `sslmode`, Db2 `verify-ca` without `sslrootcert`, Db2 with `"use_adbc": false`, Netezza native with an `sslmode` other than `prefer` |
+| Db2 / Netezza: no table found (exit 44) | Names are matched as the catalog stores them: upper case (`--source_schema_name SALES`). Db2 exports base tables only, Netezza user tables only |
+| Db2 TLS cannot connect | Db2 serves TLS on a separate port: set it in `port` with `sslmode` |
+| Db2 table with `TIME` column fails to publish to DuckLake | Known limit (32-bit milliseconds in Parquet); publish it elsewhere or exclude it |
 | An incremental table fails before its export with `Failed to query MAX(…)` (0.6.8+; counted in exit 40 / 41) | The watermark column does not exist on that table or cannot be read: fix the `--incremental_table` spec (`config delete --confirm`, create again). Before 0.6.8 the table was treated as empty |
 | Windows: every table export fails with `[WinError 2]` (before 0.6.6) | 0.6.6+ launches FastBCP through its absolute path; before, start LakeXpress from inside its `engine\` folder |
 | Snowflake: files not found (before 0.6.2) | Storage `directory` ≠ stage URL; 0.6.2+ stops with an error instead |

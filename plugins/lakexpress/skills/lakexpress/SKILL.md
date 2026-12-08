@@ -1,6 +1,6 @@
 ---
 name: lakexpress
-description: Build, fix, explain or run LakeXpress commands and credentials files. LakeXpress (by arpe.io) exports database tables (Oracle, PostgreSQL, SQL Server, MySQL, MariaDB, SAP HANA, Teradata) to Parquet files with FastBCP, on local disk or S3 / GCS / Azure / OneLake, and optionally publishes them as tables in Snowflake, Databricks, Microsoft Fabric, BigQuery, Amazon Redshift, MotherDuck, AWS Glue or DuckLake. Runs are stored as sync configurations in a LakeXpress DB, with incremental (watermark) syncs and resume. Use when the user mentions LakeXpress, or wants to export a database or schemas to Parquet / a data lake / a lakehouse, publish them to one of those platforms, set up incremental syncs, resume a failed export, or troubleshoot a LakeXpress run.
+description: Build, fix, explain or run LakeXpress commands and credentials files. LakeXpress (by arpe.io) exports database tables (Oracle, PostgreSQL, SQL Server, MySQL, MariaDB, SAP HANA, Teradata, IBM Db2, IBM Netezza) to Parquet files with FastBCP, on local disk or S3 / GCS / Azure / OneLake, and optionally publishes them as tables in Snowflake, Databricks, Microsoft Fabric, BigQuery, Amazon Redshift, MotherDuck, AWS Glue or DuckLake. Runs are stored as sync configurations in a LakeXpress DB, with incremental (watermark) syncs and resume. Use when the user mentions LakeXpress, or wants to export a database or schemas to Parquet / a data lake / a lakehouse, publish them to one of those platforms, set up incremental syncs, resume a failed export, or troubleshoot a LakeXpress run.
 ---
 
 # LakeXpress
@@ -12,7 +12,7 @@ where, where to publish) in the **LakeXpress DB**, then `sync` runs it, as often
 Goal: produce a **credentials file** (if needed) and **correct, copy-pasteable commands** for the
 user's OS and shell. Never invent hosts, credentials, schema, bucket or account names: ask.
 
-Facts below reflect LakeXpress **0.6.8** (docs checked against the v0.6.8 code). References (load only
+Facts below reflect LakeXpress **0.6.16** (checked against the v0.6.16 code). References (load only
 what you need):
 
 | Need | File |
@@ -33,7 +33,7 @@ Official docs: https://lakexpress-docs.arpe.io/latest/
 | Role | Flag | Supported (`ds_type`) |
 |---|---|---|
 | LakeXpress DB (configs, runs, watermarks) | `--lxdb_auth_id` (every command) | `postgres` (recommended), `mssql`, `mysql`, `sqlite`, `duckdb` |
-| Source | `--source_db_auth_id` | `oracle`, `postgres`, `mssql`, `mysql`, `mariadb`, `saphana`, `teradata` |
+| Source | `--source_db_auth_id` | `oracle`, `postgres`, `mssql`, `mysql`, `mariadb`, `saphana`, `teradata`, `db2` (Db2 for LUW), `netezza` (never yet run against a real server) |
 | Storage | `--output_dir PATH` (local) or `--target_storage_id` | `s3` (also MinIO, OVH…), `gcs`, `azure`, `onelake` |
 | Publish target (optional) | `--publish_target` | `snowflake`, `databricks`, `fabric`, `bigquery`, `redshift`, `motherduck`, `aws_glue` / `glue`, DuckLake catalog (`sqlite`, `duckdb`, `postgres`, `mysql`) |
 
@@ -46,19 +46,16 @@ When you can run commands, run `./LakeXpress --version` (Windows: `.\LakeXpress.
 prints e.g. `LakeXpress 0.6.4 (build 2026-11-11T08:27:18Z)`. Otherwise ask for the version when it
 matters (a rejected option, an unexpected exit code).
 
-- **0.6.8** → use this skill as is.
-- **0.6.5 to 0.6.7** → incremental syncs differ before 0.6.8: the watermark moves at export, so rows
-  of a run that is not published are lost; `upsert` / `delete_insert` stop at publish (exit 46) even
-  when the table has a primary key; a Snowflake `append` table keeps only the last run; an empty table
-  with an `int` / `bigint` / `auto` watermark breaks the run; exit code 43 is not returned
-  (troubleshooting.md). Before 0.6.7
-  `cleanup` fails on a run that exported files; before 0.6.6 Snowflake loads shift timestamps by the
-  session time zone and Windows exports fail with `[WinError 2]` unless started from `engine\`.
-  Suggest upgrading.
-- **0.6.0 to 0.6.4** → also: before 0.6.5 there is no `--unbounded_number_type` and Oracle columns get other
-  Snowflake types; before 0.6.3 every source is extracted with FastBCP's native driver unless
-  `"use_adbc": true`; before 0.6.2 the exit codes 41 and 44–47 are not returned, and several bugs
-  listed in troubleshooting.md are not fixed. Suggest upgrading.
+- **0.6.16** → use this skill as is.
+- **0.6.9 to 0.6.15** → no `Lz4Raw`; `-p 0` / negative degrees run on one stream; FastBCP gets
+  `Ctid` / `Rowid` / `Physloc`, not `Physical`. 0.6.11 to 0.6.14: `DataDriven` / `Timepartition`
+  exports fail. Before 0.6.14: no Db2 / Netezza, no exit 48, an invalid `--incremental_table` leaves a
+  half-created configuration, timestamp watermarks are cut to whole seconds. Before 0.6.10 incremental
+  run folders sit above `<schema>/<table>/`. Details by version in troubleshooting.md. Suggest upgrading.
+- **0.6.0 to 0.6.8** → also: before 0.6.8 the watermark moves at export (rows of an unpublished run are
+  lost), `upsert` / `delete_insert` fail at publish, a Snowflake `append` table keeps only the last
+  run; before 0.6.5 no `--unbounded_number_type`; before 0.6.3 no ADBC by default; before 0.6.2 exit
+  codes 41 and 44–47 are not returned (troubleshooting.md). Suggest upgrading.
 - **Older** → more behaviours differ: before 0.6.0 the binary always exited 0 whatever happened, ran
   30 days from its build date without a license, and came as a Trial (FastBCP bundled) and a Full
   package (FastBCP installed separately); before 0.5.0 FastBCP not found exited 10, and several export
@@ -85,7 +82,7 @@ matters (a rejected option, an unexpected exit code).
    the `sync` command with `<SYNC_ID>` (or the `--sync_id` chosen), then a short summary with
    assumptions and what to check (exit code, `status`).
 
-## Hard rules (0.6.8)
+## Hard rules (0.6.16)
 
 - **A license file is required**, also for the free trial (it is a 30-day license file emailed by
   https://arpe.io/get-trial?product=LakeXpress). Without one every command except `--help` / `--version`
@@ -106,17 +103,21 @@ matters (a rejected option, an unexpected exit code).
 - **Snowflake**: the storage `directory` must equal the Snowflake stage URL (checked before publishing).
   **Oracle → Snowflake**: set `"use_adbc": true` on the source, and choose `--unbounded_number_type`
   for `NUMBER` columns without precision (publishing.md).
-- **ADBC extraction** is the default for SQL Server, PostgreSQL and Teradata; `"use_adbc": false`, next
-  to `ds_type`, selects FastBCP's native driver. Oracle uses ADBC only with `"use_adbc": true`. The
-  Parquet types differ between the two (export.md), and ADBC needs the ADBC block of the license.
+- **ADBC extraction** is the default for SQL Server, PostgreSQL, Teradata, Db2 and Netezza;
+  `"use_adbc": false`, next to `ds_type`, selects FastBCP's native driver (refused for Db2). Oracle
+  uses ADBC only with `"use_adbc": true`. The Parquet types differ between the two (export.md), and
+  ADBC needs the ADBC block of the license (always for Db2 and Netezza: discovery uses it too).
 - **Databricks**: `auth_mode` `token` only (`oauth` is rejected).
 - **Incremental**: types `date`, `datetime`, `int`, `bigint`, `auto` only (not `timestamp`). An invalid
-  spec still creates the configuration (without it): check the exit code, then `config delete` and
-  recreate. `upsert` / `delete_insert` need a source primary key and are not supported on Glue or
-  Fabric Lakehouse. With a publish target, a table's watermark moves when the table is **published**,
+  spec makes `config create` exit 10 with nothing created. `upsert` / `delete_insert` need a source
+  primary key and are not supported on Glue or Fabric Lakehouse. With a publish target, a table's watermark moves when the table is **published**,
   not when it is exported: rows that were not delivered are exported again (incremental.md).
 - **SQLite / DuckDB LakeXpress DB**: absolute `filepath`, one machine, one sync at a time.
 - **`--error_action fail`** (default) stops at the first failed table; `continue` exports the others.
+- **Parallel methods**: LakeXpress sends `Physical` (FastBCP picks Ctid, Rowid, Physloc or the Netezza
+  data slices) for large PostgreSQL, Oracle, SQL Server and Netezza tables; other sources stay on one
+  stream unless `--fastbcp_table_config` names a key-based method. Oracle `Physical` needs
+  `SELECT_CATALOG_ROLE`. `--fastbcp_p` is -1023 to 1023: `0` = every core, `-N` = cores / N.
 - Use **long flags** in generated commands (`--auth_file`, `--include`, `--exclude`, `--fastbcp_p`), not
   `-a`, `-i`, `-e`, `-p`.
 - Never put real secrets in what you show; prefer `$env{VAR}` and tell the user to `chmod 600` the file.
@@ -159,8 +160,8 @@ PostgreSQL schema `sales` to S3, published as Snowflake internal tables, 4 table
 - **Exit code**: `0` success, `40` some tables failed to export (resume), `41` every table failed
   (nothing published), `43` the export job of a table could not be created (nothing published),
   `44` no table matched, `45` no run to resume or to publish, `46` export fine
-  but publishing failed, `47` both had failures, `10` configuration error, `12` connection error,
-  `13` license, `30` / `34` FastBCP not found / older than 1.4.0 (environment.md).
+  but publishing failed, `47` both had failures, `48` CDM metadata incomplete (published anyway),
+  `10` configuration error, `12` connection error, `13` license, `30` / `34` FastBCP not found / too old (environment.md).
 - `status --sync_id <SYNC_ID>` (add `--verbose` for every run); the log `lx_YYYYMMDD_HHMMSS_<run_id>.log`
   ends with `RUN SUMMARY` / `Export: n/m tables succeeded` and the failed tables.
 - To retry failed tables: `sync --sync_id <SYNC_ID> --resume` (latest incomplete run, or add

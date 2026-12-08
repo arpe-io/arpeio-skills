@@ -29,8 +29,14 @@ Publishing is optional and runs after the export, from the Parquet files in stor
 - Several source schemas into one target schema: `--publish_schema_pattern "consolidated"` (or
   `"{subpath}"`) with `--publish_table_pattern "{schema}_{table}"`.
 - A wrong pattern stops `sync` before the export (exit 10).
-- Existing tables are replaced on each publish (Glue always recreates; DuckLake drops and recreates).
-  Tables of incremental runs are kept across runs (incremental.md).
+- Existing tables are replaced on each publish (Glue always recreates; DuckLake drops and recreates a
+  table exported in full or a baseline). Tables of incremental runs are kept across runs (incremental.md).
+- The table folder holds every incremental run exported (0.6.10+): it is not a deduplicated table. A
+  reader that lists it recursively (Fabric Lakehouse views, the Snowflake table of a full export into a
+  folder that was once incremental) reads every run.
+- Sources added in 0.6.14 (Db2, Netezza): only DuckLake was tested with Db2, and a Db2 table with a
+  `TIME` column cannot be published to DuckLake (32-bit milliseconds in Parquet). No Netezza publish has
+  been run.
 
 ## Snowflake
 
@@ -57,9 +63,12 @@ Publishing is optional and runs after the export, from the Parquet files in stor
   - `append` with `external`: the external table is located above the run folders, and each publish
     registers the files of its run. Do not `REFRESH` such a table yourself: a full refresh would also
     register runs that were exported but not published.
-  - An external `append` table created before 0.6.8 points at a single run folder and cannot take
-    another run: the publish of that table stops with an error that says so. Drop the table; the next
-    baseline rebuilds it in full.
+  - An external `append` table created before 0.6.8 points at a single run folder, and one created by
+    0.6.8 or 0.6.9 sits above the old run-folder layout: neither can take a run of 0.6.10+, and the
+    publish of that table stops with an error that says so. Reset the watermark of the table (delete
+    its `incremental_watermarks` row) and run the sync again: the new baseline replaces the external
+    table. Dropping the table alone is not enough (the next increment would recreate it with later
+    rows only).
 - Auth modes: `password`, `pat` (recommended for automation), `keypair`, `oauth` (credentials.md).
 - Renamed flags: `--publish` → `--publish_target`; `--snowflake_table_type` → `--publish_method`;
   `--snowflake_pk_constraints` → `--pk_constraints`; `--snowflake_no_views` → `--no_views`;
@@ -131,7 +140,8 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
   use `--publish_table_pattern "{schema}_{table}"`; views next to tables of the same name:
   `"VW_{schema}_{table}"`.
 - Recommended: `--publish_method internal` (Delta tables, SQL endpoint, Power BI).
-- `--generate_metadata` with OneLake storage may write wrong paths in the CDM files: check them or omit it.
+- Lakehouse views read `<sub_path>/<schema>/<table>/` and everything under it, incremental run folders
+  included.
 
 ## BigQuery
 
@@ -160,7 +170,11 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
 - LakeXpress creates `CREATE OR REPLACE SECRET lakexpress_storage` from the `--target_storage_id` entry on
   every publish. To query external views outside LakeXpress, create a DuckDB secret yourself
   (`CREATE SECRET … (TYPE S3, KEY_ID …, SECRET …, REGION …)`).
-- External: `CREATE OR REPLACE VIEW … AS SELECT * FROM read_parquet('s3://…/schema/table/*.parquet')`.
+- External: `CREATE OR REPLACE VIEW … AS SELECT * FROM read_parquet('s3://…/schema/table/**/*.parquet',
+  hive_partitioning = false)` (0.6.16+; before, `*.parquet`, so `DataDriven` / `Timepartition` exports,
+  written in sub-folders, failed with *No files found*).
+- DuckDB refuses `--compression_type Lz4` (*Unsupported compression codec "LZ4"*): use `Lz4Raw` or the
+  default `Zstd` for MotherDuck and DuckLake.
 
 ## AWS Glue
 
@@ -176,7 +190,11 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
   and loads the `ducklake` DuckDB extension itself (the machine must be able to download it once).
 - Files are registered with `ducklake_add_data_files` (no data copy). For cloud storage a DuckDB secret is
   created. Column types come from the Parquet files when reachable.
-- Tables are published one by one, whatever `--n_jobs`.
+- Tables are published one by one, whatever `--n_jobs`. A table whose file cannot be registered is a
+  failed table and no longer fails the next ones (0.6.10+; before, `Failed to map column`, tables
+  published empty, `No files found` for `upsert` / `delete_insert`).
+- Incremental `append`: each increment's files are added to the table (0.6.10+; before, the table held
+  only the last run).
 - Query: `ATTACH 'sqlite:/path/ducklake_catalog.sqlite' AS lake (TYPE ducklake);` (after
   `INSTALL ducklake; LOAD ducklake;`).
 
