@@ -84,11 +84,11 @@ bound `d_new`, read from the source at the start of the run:
 - With a publish target, a run that was exported but not delivered (publish error, publish skipped
   after an export error, interrupted run) leaves the watermark where it was: the next run reads the
   same rows again from the source. Nothing is lost and no reset is needed.
-- After a publish with failed tables, the tables that were published move their watermark and the
-  failed ones are read again (DuckLake since 0.6.10). When the failed tables cannot be matched to source
-  tables (a `--publish_table_pattern` other than `{table}`, or a publisher that does not name them), no
-  watermark moves: with `append`, rows of the tables that were published can then be loaded twice
-  (`upsert` and `delete_insert` are not affected).
+- After a publish with failed tables, on Snowflake and DuckLake (0.6.10+) the tables that were
+  published move their watermark and only the failed ones are read again, provided
+  `--publish_table_pattern` is `{table}`. On the other targets, or with another table pattern, no
+  watermark moves and every incremental table of the run is read again: with `append`, rows of the
+  tables that were published can then be loaded twice (`upsert` and `delete_insert` are not affected).
 - A resumed run (`--resume`) moves the watermarks like a normal run and exports into its run folder
   (0.6.10+; before, the resumed table was exported in full and, without a publish target, its rows
   were exported again by the next sync).

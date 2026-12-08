@@ -96,7 +96,7 @@ NULL go to a `<col>=NULL/` folder. `DataDriven` also writes one folder per value
 ```bash
 --fastbcp_table_config "dbo.lineitem:DataDriven:YEAR(l_shipdate):8;dbo.orders:Physical::4"
 --fastbcp_table_config "lineitem:DataDriven:TO_CHAR(l_shipdate, 'YYYY'):8;orders:Physical::4"
---fastbcp_table_config "SALES.ORDERS:RangeId:ORDER_ID:8"      # Db2: names in upper case"
+--fastbcp_table_config "SALES.ORDERS:RangeId:ORDER_ID:8"      # Db2: names in upper case
 --fastbcp_table_config "CARRIER_CLAIMS:Timepartition:(CLM_FROM_DT,year,month):4" \
 --fastbcp_table_config "PRESCRIPTION_DRUG_EVENTS:Timepartition:(SRVC_DT,year,month):4"
 ```
