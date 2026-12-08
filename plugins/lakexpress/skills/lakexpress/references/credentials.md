@@ -31,7 +31,7 @@ LakeXpress creates its tables on `lxdb init` or on first use. The entry is check
   another directory means a new, empty LakeXpress DB); one machine, one sync at a time.
 - Incremental syncs work with every backend since 0.6.2 (before, DuckDB did not save the incremental
   tables: troubleshooting.md).
-- Oracle, MariaDB, SAP HANA and Teradata cannot be the LakeXpress DB.
+- Oracle, MariaDB, SAP HANA, Teradata, Db2 and Netezza cannot be the LakeXpress DB.
 
 ```json
 {
@@ -58,11 +58,13 @@ The source user only needs read access. `info.database` is the default source da
 |---|---|---|
 | `postgres` | `classic`: `username`, `password`, `server`, `port` (5432), `database`, `sslmode` (default `prefer`, also used by the export). `connection_string`: `connection_string` only (libpq form, e.g. `host=… port=5432 dbname=… user=… password=… sslmode=require`, or a `postgresql://` URI) | `GRANT USAGE ON SCHEMA s`, `GRANT SELECT ON ALL TABLES IN SCHEMA s` |
 | `mssql` | `classic` (`username`, `password`, `server`, `port` 1433, `database`, `encrypt` default `true`, `trust_server_certificate` default `false`, `application_intent` `ReadWrite` (default) or `ReadOnly`); `integrated` (Windows auth: `server`, `port`, `database`, no user/password); `connection_string` (ODBC string, e.g. `DRIVER={ODBC Driver 18 for SQL Server};SERVER=host,1433;DATABASE=…;UID=…;PWD=…;Encrypt=yes;TrustServerCertificate=yes;`) | `GRANT SELECT ON SCHEMA::dbo`, `GRANT VIEW DEFINITION ON SCHEMA::dbo` |
-| `oracle` | `classic` only: `username`, `password`, `server`, `port` (1521), `database` (**service name**; a SID is not accepted), `lib_dir` (Instant Client folder = thick mode, needed for Oracle 11.2 and earlier; omit for thin mode, 12.1+) | `SELECT` on the tables, and `GRANT SELECT_CATALOG_ROLE` for the `Rowid` parallel export of large tables (see [export.md](export.md)); tables exported by a single thread do not need it |
+| `oracle` | `classic` only: `username`, `password`, `server`, `port` (1521), `database` (**service name**; a SID is not accepted), `lib_dir` (Instant Client folder = thick mode, needed for Oracle 11.2 and earlier; omit for thin mode, 12.1+) | `SELECT` on the tables, and `GRANT SELECT_CATALOG_ROLE` for the `Physical` (rowid) parallel export of large tables, incremental ones included (see [export.md](export.md)); tables exported by a single thread do not need it |
 | `mysql` | `classic` only: `username`, `password`, `server` (default `localhost`), `port` (3306), `database` (optional) | `GRANT SELECT ON db.*` |
 | `mariadb` | as `mysql` (use `mariadb`, not `mysql`, to label the source correctly) | `GRANT SELECT ON db.*` |
 | `saphana` | `classic`: `username`, `password`, `server`, `port` (39017), `database` (tenant, MDC only). `connection_string`: ODBC string `DRIVER={HDBODBC};SERVERNODE=host:39017;DATABASE=…;UID=…;PWD=…` | `SELECT` on the schema, `SYS.TABLES`, `SYS.COLUMNS` |
 | `teradata` | `classic`: `username`, `password`, `server`, `port` (1025), `database` (optional). `connection_string`: a JSON string of `teradatasql` parameters, e.g. `"{\"host\":\"…\",\"dbs_port\":\"1025\",\"user\":\"…\",\"password\":\"…\",\"database\":\"DW\"}"` | `SELECT` on the database, `DBC.TablesV`, `DBC.ColumnsV`, `DBC.IndicesV`, `DBC.All_RI_ChildrenV` |
+| `db2` (Db2 for LUW; not Db2 for i or z/OS) | `classic` only: `server`, `port` (50000), `database`, `username`, `password` (all but `port` required), `sslmode` (`disable` default, `require`, `verify-ca`, `verify-full`), `sslrootcert` (PEM, required with `verify-ca`). Db2 serves TLS on a separate port: give it in `port` | `SELECT` on the tables; `SELECT` on `SYSCAT.SCHEMATA`, `TABLES`, `COLUMNS`, `TABCONST`, `KEYCOLUSE`, `REFERENCES` (PUBLIC has it unless the database is `RESTRICTIVE`) |
+| `netezza` | `classic` only: `server`, `port` (5480), `database` (a connection sees one database), `username`, `password`, `sslmode` (`disable`, `prefer` default, `require`, `verify-ca`, `verify-full`), `sslrootcert` (PEM, for the verify modes) | `SELECT` on the tables; the `INFORMATION_SCHEMA` views, `_V_TABLE`, `_V_RELATION_KEYDATA` |
 
 - SQL Server: LakeXpress uses the ODBC driver and falls back to `pymssql` if none is installed;
   `pymssql` supports `classic` only. Self-signed certificate (test servers, `localhost`): add
@@ -78,11 +80,16 @@ The source user only needs read access. `info.database` is the default source da
   that do not convert, add `info.fastbcp_connection_string` (SQL Server: SqlClient form; PostgreSQL:
   Npgsql form), which FastBCP receives as is.
 - Integrated authentication on a source other than SQL Server stops the sync before the export (exit 10).
+- Db2 and Netezza: no IBM client needed; LakeXpress reads their catalog through ArpeDb2 / ArpeNetezza
+  ADBC drivers embedded in its binary, so the license needs its ADBC block (exit 13 without it), even
+  with Netezza `"use_adbc": false`. Invalid `auth_mode`, missing key or `sslmode`: exit 10. Db2 needs
+  FastBCP 1.7.0+ (bundled 1.7.1; an older `--fastbcp_dir_path` exits 34).
+- **Netezza has not yet been run against a real server** (0.6.14 to 0.6.16): try a small schema first.
 
 ### ADBC extraction (`use_adbc`)
 
 `use_adbc` is `true` or `false` (anything else: exit 10), at the **same level as `ds_type`**, not in
-`info`: `"source_oracle": {"ds_type": "oracle", "auth_mode": "classic", "use_adbc": true, "info": {…}}`. It only changes how FastBCP reads the data: discovery still uses LakeXpress's own drivers. The
+`info`: `"source_oracle": {"ds_type": "oracle", "auth_mode": "classic", "use_adbc": true, "info": {…}}`. It only changes how FastBCP reads the data: discovery keeps LakeXpress's own drivers. The
 run log shows the path once, e.g. `Source extraction: adbc_pgsql (ADBC)`.
 
 | Source | Default | Other choice |
@@ -90,6 +97,8 @@ run log shows the path once, e.g. `Source extraction: adbc_pgsql (ADBC)`.
 | SQL Server | ADBC (`adbc_mssql`) | native (`mssql`) with `"use_adbc": false` |
 | PostgreSQL | ADBC (`adbc_pgsql`) | native (`pgcopy`) with `"use_adbc": false` |
 | Teradata | ADBC (`adbc_teradata`) | native (`teradata`) with `"use_adbc": false` |
+| Db2 | ADBC (`adbc_db2`) | none: `"use_adbc": false` is refused (exit 10) |
+| Netezza | ADBC (`adbc_netezza`) | native (`nzsql`) with `"use_adbc": false`, `sslmode` `prefer` only (another mode: exit 10) |
 | Oracle | native (`oraodp`) | ADBC (`adbc_oracle`) with `"use_adbc": true`; recommended when publishing to Snowflake |
 | MySQL, MariaDB, SAP HANA | native | none (`"use_adbc": true` logs a warning) |
 
@@ -105,6 +114,20 @@ run log shows the path once, e.g. `Source extraction: adbc_pgsql (ADBC)`.
 - Oracle through ADBC needs no Instant Client (`lib_dir` only serves LakeXpress's own connection).
   Network encryption and data integrity default to `accepted`; change them with the
   `FASTBCP_ADBC_ENCRYPTION` and `FASTBCP_ADBC_DATA_INTEGRITY` environment variables.
+
+```json
+"source_db2": {
+  "ds_type": "db2",
+  "auth_mode": "classic",
+  "info": {
+    "server": "db2-prod.company.com",
+    "port": 50000,
+    "database": "SALES",
+    "username": "$env{LX_DB2_USER}",
+    "password": "$env{LX_DB2_PASSWORD}"
+  }
+}
+```
 
 ```json
 "source_oracle": {
@@ -131,8 +154,9 @@ Local disk needs no entry: `config create --output_dir PATH`. Cloud storage entr
 | `azure` | `service_principal` | `directory` (`abfss://container@account.dfs.core.windows.net/path` for ADLS Gen2, `abs://container@account.blob.core.windows.net/path` for Blob), `azure_client_id`, `azure_tenant_id`, `azure_client_secret` |
 | `onelake` | `service_principal` | `directory` (`onelake://workspace/lakehouse/path/`, trailing `/`), `azure_client_id`, `azure_tenant_id`, `azure_client_secret` |
 
-Permissions: S3 `s3:PutObject`, `s3:PutObjectAcl`, `s3:GetObject`, `s3:ListBucket`; GCS `Storage Object
-Creator` (+ `Storage Object Viewer`); Azure `Storage Blob Data Contributor` on the account; OneLake: the
+Permissions (0.6.11+ also list and delete, to remove the files an earlier export left: export.md): S3
+`s3:PutObject`, `s3:PutObjectAcl`, `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`; GCS `Storage
+Object User` (`Storage Object Creator` is not enough); Azure `Storage Blob Data Contributor` on the account; OneLake: the
 service principal is Contributor (or Admin) of the Fabric workspace. Older `ds_type` values ending in
 `_s3` (e.g. `minio_s3`) still work; prefer `s3`.
 

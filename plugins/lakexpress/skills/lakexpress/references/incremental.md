@@ -15,7 +15,7 @@ Repeat the flag for each table (`config create` only).
 |---|---|
 | `schema.table` | Source table |
 | `column` | Watermark column (index it; ideally set on insert and never updated) |
-| `type` | `date`, `datetime` (also for timestamp columns), `int`, `bigint`, `auto` (numeric, from `MAX(column)`). **Not** `timestamp` or `integer` |
+| `type` | `date`, `datetime` (also for timestamp columns), `int`, `bigint`, `auto` (resolved at each run from `MAX(column)`: timestamp → `datetime`, date → `date`, number → numeric; 0.6.10+, before numeric only). **Not** `timestamp` or `integer` |
 | `:e` / `:i` | Lower bound `column > watermark` (`:e`, default) or `column >= watermark` (`:i`). Not an include/exclude switch |
 | `@start_value` | Initial watermark instead of a full first export, e.g. `@2025-01-01` |
 | `!strategy` | `append` (default), `upsert`, `delete_insert` |
@@ -30,8 +30,9 @@ Examples:
 --incremental_safety_lag 3600
 ```
 
-An invalid spec (`Invalid incremental type …`) makes `config create` exit 10 **after** the configuration
-was saved, without its incremental tables: `config delete --sync_id … --confirm` and create it again.
+An invalid spec (`Invalid incremental type …`) or the same table given twice makes `config create` exit
+10 with nothing created (0.6.14+). Before 0.6.14 the configuration was saved without its incremental
+tables and then ran full exports: `config delete --sync_id … --confirm` and create it again.
 
 ## How the bounds are computed
 
@@ -58,6 +59,13 @@ bound `d_new`, read from the source at the start of the run:
 - A `MAX(column)` query that fails (unknown column, missing privilege) is an error of that table,
   counted as a failed table (exit 40 or 41); it is not treated as an empty table.
 - One table whose export job cannot be created does not drop the others; the run then exits 43.
+- Timestamp watermarks keep the fraction of a second (`2026-07-01 08:00:00.75`, 0.6.14+). On SQL Server
+  `datetime2(7)`, Oracle `TIMESTAMP(7..9)`, Db2 `TIMESTAMP(7..12)` and SAP HANA `TIMESTAMP`, `MAX(column)`
+  is also read as text to keep every digit. Before 0.6.14 the watermark was cut to whole seconds and
+  rows in the same second as the maximum waited for a later row; existing watermarks keep working.
+- Oracle bounds are written with `TO_DATE` / `TO_TIMESTAMP` and an explicit format (0.6.10+; before,
+  `DATE` / `TIMESTAMP` watermarks failed with `ORA-01861`). SQL Server `datetimeoffset` watermark
+  columns are not supported.
 - SQL Server behind an Always On listener: `MAX(column)` and the export use the same
   `application_intent`. With `"ReadOnly"` and several secondaries, add a lag larger than the replica
   lag, or point `server` at one secondary.
@@ -76,10 +84,14 @@ bound `d_new`, read from the source at the start of the run:
 - With a publish target, a run that was exported but not delivered (publish error, publish skipped
   after an export error, interrupted run) leaves the watermark where it was: the next run reads the
   same rows again from the source. Nothing is lost and no reset is needed.
-- After a failed publish, only the tables that were not published are read again on Snowflake. On the
-  other targets, when some tables fail, every incremental table of the run is read again: with
-  `append`, rows of the tables that were published can then be loaded twice (`upsert` and
-  `delete_insert` are not affected).
+- After a publish with failed tables, on Snowflake and DuckLake (0.6.10+) the tables that were
+  published move their watermark and only the failed ones are read again, provided
+  `--publish_table_pattern` is `{table}`. On the other targets, or with another table pattern, no
+  watermark moves and every incremental table of the run is read again: with `append`, rows of the
+  tables that were published can then be loaded twice (`upsert` and `delete_insert` are not affected).
+- A resumed run (`--resume`) moves the watermarks like a normal run and exports into its run folder
+  (0.6.10+; before, the resumed table was exported in full and, without a publish target, its rows
+  were exported again by the next sync).
 - `'sync[export]'` then `'sync[publish]'`: each `'sync[export]'` starts from the last **published**
   point, so two exports without a publish in between write folders that overlap
   (`incremental_from_<d_old>_to_<d_new>` with the same `<d_old>` and a larger `<d_new>`). Publish the
@@ -100,8 +112,10 @@ bound `d_new`, read from the source at the start of the run:
 
 - `append`: the baseline run replaces the target table; each later run adds its rows to it. On
   Snowflake (0.6.8+) this holds for both publish methods: `internal` loads the run into the existing
-  table, `external` registers the files of each published run in the external table. Publishing the
-  same run twice adds nothing. Before 0.6.8 a Snowflake `append` table held only the last run.
+  table, `external` registers the files of each published run in the external table; on DuckLake
+  (0.6.10+) the files of each increment are registered next to the earlier ones. Publishing the same
+  run twice adds nothing. Before 0.6.8 a Snowflake `append` table held only the last run, before 0.6.10
+  a DuckLake one too.
 - `upsert` / `delete_insert`: the key is the primary key found on the source table at schema
   discovery. Before 0.6.8 the publish stopped with exit 46 (`requires primary key columns`) even when
   the table had one.
@@ -121,7 +135,9 @@ effect: each run writes the new rows' files.
 ## Locks
 
 Incremental syncs lock their tables in the LakeXpress DB so that two runs don't move the same watermark.
-A crashed or killed sync leaves locks that block the next runs:
+A crashed or killed sync leaves locks that block the next runs: a table whose lock is held is a failed
+table of the run (exit 40 / 41, the error names the lock; 0.6.10+; before, the table was silently
+exported in full as a non-incremental table). Release it:
 
 ```bash
 ./LakeXpress lxdb locks --auth_file credentials.json --lxdb_auth_id lxdb_postgres
@@ -147,6 +163,12 @@ WHERE t.sync_id = 'YOUR_SYNC_ID';
 No `--reset-watermarks` flag. To reload everything: `config delete --confirm` and recreate the
 configuration (new watermarks). For one table (manual): delete its row from `incremental_watermarks`; the
 next sync exports it as a new baseline.
+
+Run folders are inside the table folder since 0.6.10 (`<schema>/<table>/<run folder>/`, export.md).
+Files exported before stay where they were. A Snowflake `external` `append` table created by 0.6.8 or
+0.6.9 cannot take a run of the new layout (the publish stops with an error, or exit 46 for a run
+exported before the upgrade): reset the watermark of the table and run the sync again; the new baseline
+replaces the external table. Dropping the table is not enough.
 
 ## Tips
 

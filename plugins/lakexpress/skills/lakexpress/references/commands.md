@@ -1,4 +1,4 @@
-# LakeXpress – Commands and flags (0.6.8)
+# LakeXpress – Commands and flags (0.6.16)
 
 ```text
 LakeXpress [--version] [--no_banner] COMMAND [SUBCOMMAND] [OPTIONS]
@@ -21,7 +21,7 @@ Options go **after** the command. `--version` prints e.g. `LakeXpress 0.6.4 (bui
 |---|---|
 | `--auth_file PATH` (`-a`) | Credentials JSON. Required, except for `run` |
 | `--lxdb_auth_id ID` | LakeXpress DB entry. Required, except for `run` |
-| `--log_level` | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` |
+| `--log_level` | `DEBUG`, `INFO` (default), `WARNING`, `ERROR`. `DEBUG` also runs FastBCP at Debug level (0.6.16+) |
 | `--log_dir PATH` | Folder of the run log files, created if needed (default: current directory). Used by `sync`, `'sync[export]'`, `'sync[publish]'` and `run` (ignored before 0.6.2) |
 | `--no_progress` | No progress bars (export and publish) |
 | `--no_banner` | No startup banner |
@@ -44,6 +44,7 @@ Options go **after** the command. `--version` prints e.g. `LakeXpress 0.6.4 (bui
 
 Required: `--auth_file`, `--lxdb_auth_id`, `--source_db_auth_id`, and at `sync` time `--output_dir` or
 `--target_storage_id` (not checked by `config create`). Prints the `sync_id` and the `sync` commands.
+An invalid or duplicated `--incremental_table` exits 10 with nothing created (0.6.14+).
 
 | Group | Option | Default | Description |
 |---|---|---|---|
@@ -62,10 +63,10 @@ Required: `--auth_file`, `--lxdb_auth_id`, `--source_db_auth_id`, and at `sync` 
 | | `--sub_path PATH` | – | Folder between the storage base path and the schema folders; also the `{subpath}` token |
 | Engine | `--fastbcp_dir_path PATH` | bundled `engine/` | Folder containing another FastBCP |
 | | `--n_jobs N` | `1` | Tables exported at the same time (also publishing workers) |
-| | `--fastbcp_p N` (`-p`) | `1` | FastBCP processes per table, used when > 1 and the table has ≥ `--large_table_threshold` rows |
+| | `--fastbcp_p N` (`-p`) | `1` | Parallel degree per table with ≥ `--large_table_threshold` rows: `1` one stream, `2`–`1023` fixed, `0` every core, `-N` cores / N (0 and negatives 0.6.16+); outside -1023..1023: exit 2 |
 | | `--large_table_threshold N` | `100000` | Smaller tables are exported in one stream |
 | | `--fastbcp_table_config CONFIG` | – | Per table: `[schema.]table:method:key_column:degree`, `;`-separated or repeated (export.md) |
-| | `--compression_type` | `Zstd` | `Zstd`, `Snappy`, `Gzip`, `Lz4`, `None` |
+| | `--compression_type` | `Zstd` | `Zstd`, `Snappy`, `Gzip`, `Lz4Raw` (0.6.16+), `Lz4` (deprecated, refused by DuckDB), `None` |
 | Publish | `--publish_target ID` | – | Platform entry (publishing.md) |
 | | `--publish_method` | `external` | `external` (tables over the files) or `internal` (data loaded) |
 | | `--publish_database_name NAME` | – | Glue database / BigQuery dataset, literal, replaces `--publish_schema_pattern` |
@@ -74,7 +75,7 @@ Required: `--auth_file`, `--lxdb_auth_id`, `--source_db_auth_id`, and at `sync` 
 | | `--no_views` | views created | Snowflake external: no `V_` views |
 | | `--unbounded_number_type` | `decimal` | Oracle source published to Snowflake: type of a `NUMBER` declared without precision. `decimal`, `varchar` or `decimal_strict` (publishing.md). 0.6.5+ |
 | | `--pk_constraints` | off | Source primary keys on internal tables (Snowflake, Databricks, Fabric, BigQuery, MotherDuck, Redshift) |
-| Metadata | `--generate_metadata` | off | CDM `manifest.json` + `.cdm.json` next to the Parquet files |
+| Metadata | `--generate_metadata` | off | CDM `manifest.json` + `.cdm.json` in `<sub_path>/<schema>/`; incomplete metadata exits 48 |
 | | `--manifest_name NAME` | schema or database name | CDM manifest name |
 | Errors | `--error_action` | `fail` | `fail`: stop at the first failed table. `continue`: export the other tables |
 
