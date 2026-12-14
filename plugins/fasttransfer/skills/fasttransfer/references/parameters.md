@@ -1,4 +1,4 @@
-# FastTransfer – CLI parameter reference (1.1)
+# FastTransfer – CLI parameter reference (1.2)
 
 Generate **long flags only**, spelled exactly as below.
 
@@ -10,8 +10,8 @@ Generate **long flags only**, spelled exactly as below.
 | `--sourceserver` | server (see [connections.md](connections.md)); `backup_*`: directory of the backup files |
 | `--sourcedatabase` | database; `backup_*`: backup file names or patterns, `;` separated |
 | `--sourcetrusted` | switch: integrated auth |
-| `--sourceuser` / `--sourcepassword` | credentials; `backup_mssql`: certificate key file of an encrypted backup, and its password |
-| `--sourceconnectstring` | full connection string |
+| `--sourceuser` / `--sourcepassword` | credentials; the password can be a secret reference `'{secret:<store>:<path>}'` (1.2+, secrets.md); `backup_mssql`: certificate key file of an encrypted backup, and its password |
+| `--sourceconnectstring` | full connection string; 1.2+: the whole value of any key can be a secret reference (a reference in `--sourcepassword` is then refused) |
 | `--sourcedsn` | ODBC DSN |
 | `--sourceprovider` | OLE DB provider |
 
@@ -21,7 +21,7 @@ Generate **long flags only**, spelled exactly as below.
 |---|---|
 | `--sourceschema` | schema (required by `DBPartition`, and by `Physical` on PostgreSQL, Oracle and SQL Server) |
 | `--sourcetable` | table (required by `DBPartition`, and by `Physical` on PostgreSQL, Oracle and SQL Server) |
-| `--query` | SQL query; used instead of the source table when given. With `Physical` it filters the source table. A backup source only takes `SELECT *` or a column list `FROM [schema.]table` |
+| `--query` | SQL query; used instead of the source table when given. With `Physical` it filters the source table. A backup source only takes `SELECT *` or a column list `FROM [schema.]table`, and with `backup_mssql` (1.1.6+) a final `ASOF(ts:...)` / `ASOF(lsn:...)` (connections.md) |
 | `--fileinput` | path to a file containing the SQL query (must exist) |
 
 A table or a query is mandatory. `--query` and `--fileinput` are mutually exclusive, and neither is
@@ -35,8 +35,8 @@ allowed with `--parallelmethod DBPartition`.
 | `--targetserver` | server, or DuckDB file path |
 | `--targetdatabase` | database |
 | `--targettrusted` | switch: integrated auth |
-| `--targetuser` / `--targetpassword` | credentials |
-| `--targetconnectstring` | full connection string |
+| `--targetuser` / `--targetpassword` | credentials; the password can be a secret reference `'{secret:<store>:<path>}'` (1.2+, secrets.md) |
+| `--targetconnectstring` | full connection string; 1.2+: the whole value of any key can be a secret reference (a reference in `--targetpassword` is then refused) |
 | `--targetschema` | **mandatory**; exact stored case with an `adbc_*` target |
 | `--targettable` | **mandatory**; the table must already exist, unless `--loadmode Create` (1.1+); exact stored case with an `adbc_*` target |
 
@@ -165,7 +165,7 @@ Details: [parallelism.md](parallelism.md).
 |---|---|
 | `--runid "<id>"` | Run identifier for logs; a GUID is generated if omitted |
 | `--loglevel` | `verbose`, `debug`, `information` (default), `warning`, `error` |
-| `--settingsfile "<path>"` | Logging settings file (default `FastTransfer_Settings.json`, see environment.md) |
+| `--settingsfile "<path>"` | Settings file (default `FastTransfer_Settings.json`): logging (environment.md) and, 1.2+, the `Secrets` section (secrets.md) |
 | `--license "<path\|url\|content>"` | License (default `FastTransfer.lic` in the working directory, then next to the binary). `--licence` is an alias |
 | `--nobanner` | Hide the startup banner |
 | `--version` | Print the version (works without a license) |

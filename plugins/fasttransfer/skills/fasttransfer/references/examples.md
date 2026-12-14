@@ -1,9 +1,9 @@
 # FastTransfer – Examples
 
-These are adapted from the official docs and the README shipped with FastTransfer 1.1, with canonical
-long flags. On 0.18 and older, replace `Physical` with the engine name given in each title. Credentials such as
-`FastUser` / `FastPassword` are doc placeholders. In real commands use trusted auth or shell variables
-(see SKILL.md, "Secrets").
+These are adapted from the official docs and the README shipped with FastTransfer 1.1 and 1.2, with
+canonical long flags. On 0.18 and older, replace `Physical` with the engine name given in each title.
+Credentials such as `FastUser` / `FastPassword` are doc placeholders. In real commands use trusted auth or,
+on 1.2, secret references (see SKILL.md, "Secrets", and the examples at the end).
 
 ## SQL Server → SQL Server, query, settings file (Linux)
 
@@ -438,6 +438,74 @@ gives each of the 8 streams one slice of the table.
   --targettable "orders" `
   --loadmode "Truncate" `
   --parallelmethod "Physical" `
+  --degree 8
+```
+
+## SQL Server → PostgreSQL, password from the Windows Credential Manager (PowerShell, 1.2+)
+
+Create the credential once, logged on as the account that runs the job (`cmdkey` asks for the password):
+`cmdkey /generic:DWH_PROD_loader /user:loader /pass`. The reference is single-quoted.
+
+```powershell
+.\FastTransfer.exe `
+  --sourceconnectiontype "mssql" `
+  --sourceserver "sqlprod01" `
+  --sourcetrusted `
+  --sourcedatabase "ERP" `
+  --sourceschema "dbo" `
+  --sourcetable "orders" `
+  --targetconnectiontype "pgcopy" `
+  --targetserver "pghost:5432" `
+  --targetdatabase "dwh" `
+  --targetuser "loader" `
+  --targetpassword '{secret:wincred:DWH_PROD_loader}' `
+  --targetschema "stg" `
+  --targettable "orders" `
+  --parallelmethod "Ntile" `
+  --distributekeycolumn "order_id" `
+  --degree 8 `
+  --loadmode "Truncate"
+```
+
+## Connection strings with secret references (1.2+)
+
+With a connection string, the reference goes **inside** it (a reference in `--targetpassword` is then
+refused):
+
+```powershell
+# SQL Server, native bulk load
+--targetconnectiontype "msbulk" `
+--targetconnectstring "Server=sqldwh01;Database=DWH;User ID=loader;Password={secret:wincred:DWH_PROD_loader}"
+
+# Arpe.io ADBC driver for SQL Server
+--targetconnectiontype "adbc_mssql" `
+--targetconnectstring "uri=sqlserver://sqldwh01:1433/?database=DWH;adbc.arpemssql.username=loader;adbc.arpemssql.password={secret:wincred:DWH_PROD_loader}"
+
+# PostgreSQL URI: the password of the user
+--sourceconnectiontype "adbc_pgsql" `
+--sourceconnectstring "uri=postgresql://erp_reader:{secret:file:erp_reader}@pgprod:5432/erp?sslmode=verify-full"
+```
+
+## SQL Server backup → PostgreSQL, a table at a point in time (Linux, 1.1.6+)
+
+The full backup and every log backup up to the point; the table is read as `RESTORE ... STOPAT` would
+leave it at 10:15 (server local time). The database must be in the FULL recovery model.
+
+```bash
+./FastTransfer \
+  --sourceconnectiontype "backup_mssql" \
+  --sourceserver "/backup/mssql" \
+  --sourcedatabase "erp_full.bak;erp_log_*.trn" \
+  --query "SELECT * FROM dbo.orders ASOF(ts:2026-12-07T10:15:00)" \
+  --targetconnectiontype "adbc_pgsql" \
+  --targetserver "pghost:5432" \
+  --targetdatabase "dwh" \
+  --targetuser "loader" \
+  --targetpassword '{secret:file:dwh_loader}' \
+  --targetschema "audit" \
+  --targettable "orders_20261207_1015" \
+  --loadmode "Create" \
+  --parallelmethod "Physical" \
   --degree 8
 ```
 

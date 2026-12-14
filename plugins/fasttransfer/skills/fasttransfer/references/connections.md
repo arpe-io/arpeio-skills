@@ -21,7 +21,7 @@
 | `odbc` | Any ODBC source (DSN or connection string; driver must be installed) |
 | `oledb` | Any OLE DB source (Windows; needs `--sourceprovider`) |
 | `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+) | Bundled Arpe ADBC drivers, see "ADBC connection types" below. Only with an `adbc_*` target |
-| `backup_mssql` (1.1+) | SQL Server full and differential backup files (`.bak`), read without restoring them and without SQL Server (bundled ArpeMSBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
+| `backup_mssql` (1.1+) | SQL Server full and differential backup files (`.bak`), and log backups (`.trn`, applied from 1.1.6), read without restoring them and without SQL Server (bundled ArpeMSBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
 | `backup_rman` (1.1+) | Oracle RMAN backup sets (full, level 0, incremental level 1 to 4), read without restoring them and without Oracle (bundled ArpeOraBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
 
 Older docs list `nzcopy` ("Netezza copy, WIP"): the CLI does not accept it; the value is `nzbulk`.
@@ -60,8 +60,8 @@ The target table must already exist, unless `--loadmode Create` is used (1.1+, s
 | `--sourcedatabase` | Database name. Oracle: service/PDB name (e.g. `ORCLPDB`). `backup_*`: the backup file names or patterns, `;` separated |
 | `--sourcetrusted` | Integrated auth (Windows / Kerberos). Not combinable with `--sourceuser`/`--sourcepassword` |
 | `--sourceuser` | `backup_mssql`: the private key file of the certificate of an encrypted backup |
-| `--sourcepassword` | Masked in logs. `backup_mssql`: the password of that key file |
-| `--sourceconnectstring` | Full connection string, in double quotes. Overrides server/user/password/trusted/DSN/provider |
+| `--sourcepassword` | Masked in logs. 1.2+: a secret reference `'{secret:<store>:<path>}'` (secrets.md). `backup_mssql`: the password of that key file |
+| `--sourceconnectstring` | Full connection string, in double quotes. Overrides server/user/password/trusted/DSN/provider. 1.2+: any key's whole value can be a secret reference, and a reference in `--sourcepassword` is then refused |
 | `--sourcedsn` | ODBC DSN (`odbc`), unless `--sourceconnectstring` is used |
 | `--sourceprovider` | OLE DB provider for `oledb`, e.g. `MSOLEDBSQL`, `NZOLEDB` |
 
@@ -74,8 +74,8 @@ The target table must already exist, unless `--loadmode Create` is used (1.1+, s
 | `--targetdatabase` | Database name (Oracle: service/PDB name) |
 | `--targettrusted` | Integrated auth. Not combinable with `--targetuser`/`--targetpassword` |
 | `--targetuser` | |
-| `--targetpassword` | Masked in logs |
-| `--targetconnectstring` | Full connection string, overrides the other target connection flags |
+| `--targetpassword` | Masked in logs. 1.2+: a secret reference `'{secret:<store>:<path>}'` (secrets.md) |
+| `--targetconnectstring` | Full connection string, overrides the other target connection flags. 1.2+: any key's whole value can be a secret reference, and a reference in `--targetpassword` is then refused |
 | `--targetschema` | **Mandatory** |
 | `--targettable` | **Mandatory** |
 
@@ -199,6 +199,35 @@ drivers' `sslmode`: `disable`, `prefer`, `require`, `verify-ca` or `verify-full`
 $env:FASTTRANSFER_ADBC_SSLMODE = "disable"     # e.g. a Netezza server without TLS
 ```
 
+### TLS profiles, post-quantum included (1.1.6+)
+
+`FASTTRANSFER_SOURCE_STRICT_SECURITY` / `FASTTRANSFER_TARGET_STRICT_SECURITY` make the drivers of that end
+enforce a TLS profile, on every `adbc_*` type. A strict profile fails the connection rather than fall
+back to weaker algorithms.
+
+| Profile | Enforced |
+|---|---|
+| `default` | Nothing: the driver's usual negotiation |
+| `pqc` | TLS 1.3 with hybrid post-quantum ML-KEM key exchange only |
+| `cnsa2` | TLS 1.3, ML-KEM-1024, AES-256 (CNSA 2.0) |
+| `cnsa1` | TLS 1.2 or 1.3, P-384, AES-256-GCM (CNSA 1.0) |
+
+- A profile in the connection string wins: `tls_profile=pqc` (or `TLS Profile=`, `TlsProfile=`) in
+  `--sourceconnectstring` / `--targetconnectstring`, or `?tls_profile=pqc` in the `uri=`. Two different
+  profiles for one end stop the run.
+- Neither set: the host-wide `ARPEIO_ADBC_TLS_PROFILE` applies when set; an explicit `default` overrides it.
+- An invalid value stops the run before it connects; on a native type the variable is ignored with a warning.
+- **Encryption is not authentication.** On `adbc_mssql`, `pqc` and `cnsa2` use TDS 8.0 strict encryption
+  (SQL Server 2022+, Azure SQL, Fabric), which verifies the server certificate (a private CA goes in
+  `adbc.arpemssql.tls_ca_file`). On the other types a profile restricts the algorithms but does not verify
+  the server: add the driver's verifying mode, e.g. `FASTTRANSFER_ADBC_SSLMODE=verify-full` for
+  `adbc_pgsql` / `adbc_netezza`.
+
+```bash
+export FASTTRANSFER_SOURCE_STRICT_SECURITY=pqc
+export FASTTRANSFER_TARGET_STRICT_SECURITY=cnsa1
+```
+
 ### Data types
 
 The values travel as Arrow data, which differs from the native types in a few places:
@@ -226,7 +255,7 @@ ADBC DRIVER block, as for any run with an `adbc_*` target.
 
 | Type | Reads |
 |---|---|
-| `backup_mssql` | SQL Server full and differential backups (`.bak`): compressed, striped, encrypted or TDE ones included |
+| `backup_mssql` | SQL Server full and differential backups (`.bak`): compressed, striped, encrypted or TDE ones included; from 1.1.6 the log backups (`.trn`) given with them are applied, and a table can be read at a point in time |
 | `backup_rman` | Oracle RMAN backup sets: full, level 0 and incremental level 1 to 4 |
 
 ### Flags
@@ -238,14 +267,17 @@ The usual source flags, with these meanings:
 | `--sourceserver` | Directory of the backup files |
 | `--sourcedatabase` | File names or patterns in that directory, separated by `;` |
 | `--sourceschema`, `--sourcetable` | Table to read |
-| `--query` | `SELECT * FROM [schema.]table` or `SELECT col, col... FROM [schema.]table`; `backup_mssql` also takes `TOP n`. No other SQL: no `WHERE`, no join |
-| `--sourceuser`, `--sourcepassword` | `backup_mssql`, encrypted backup only: the private key file of the certificate (`.pvk`, `.pfx`, PEM…) and its password |
+| `--query` | `SELECT * FROM [schema.]table` or `SELECT col, col... FROM [schema.]table`; `backup_mssql` also takes `TOP n` and, from 1.1.6, a final `ASOF(ts:...)` / `ASOF(lsn:...)`. No other SQL: no `WHERE`, no join |
+| `--sourceuser`, `--sourcepassword` | `backup_mssql`, encrypted backup only: the private key file of the certificate (`.pvk`, `.pfx`, PEM…) and its password (1.2+: a secret reference) |
 | `--sourceconnectstring` | Driver options, given directly (`adbc.arpemsbackup.*` / `adbc.arpeorabackup.*`). An option given there wins over the environment variables |
 
 Which files to give in `--sourcedatabase`:
 
 - `backup_mssql`: the full backup and its differentials, and every stripe, e.g.
-  `"mydb_full.bak;mydb_diff_*.bak"`.
+  `"mydb_full.bak;mydb_diff_*.bak"`. From 1.1.6, add the log backups to read the table at the end of the
+  log or at a point in time: `"mydb_full.bak;mydb_log_*.trn"` (any `.trn` among the files is applied;
+  `adbc.arpemsbackup.restore_log=false` in `--sourceconnectstring` reads the full / differential only).
+  Before 1.1.6 the `.trn` files are **ignored without a word**: the table is read as in the full backup.
 - `backup_rman`: `*` and `?` in a name, `**` for any number of directories, and a directory stands for
   its files, e.g. `"l0;l1/**"`.
 - An entry that matches no file stops the run, naming it.
@@ -258,7 +290,7 @@ A backup has no SQL engine, so the methods that send a query do not apply. Two v
 | Value | What it does |
 |---|---|
 | `None` | One stream |
-| `Physical` (resolved to `Pages`) | Each of the `--degree` streams reads one slice of the table: pages of a rowstore, rowgroups of a columnstore, ranges of the Oracle blocks |
+| `Physical` (resolved to `Pages`) | Each of the `--degree` streams reads one slice of the table |
 
 Any other method stops the run: `… method is not available with source type backup_mssql: a backup has
 no SQL engine to split it ==> use --method None or Physical`.
@@ -277,11 +309,41 @@ The **latest version the files hold**: full backup plus differential, or level 0
 | Environment variable | Values | Effect |
 |---|---|---|
 | `FASTTRANSFER_BACKUP_RESTORE_MODE` | `strict` (default), `best_effort` | `best_effort` reads the newest usable version instead of stopping: an older version of the table can be read without failing the transfer. A warning says so; the backups skipped are reported on the standard error output only, not in the FastTransfer logs |
-| `FASTTRANSFER_BACKUP_RESTORE_POINT` | `latest` (default), `full` | `full` reads the last full (or level 0) backup and ignores the differential and incremental ones |
+| `FASTTRANSFER_BACKUP_RESTORE_POINT` | `latest` (default), `full`; from 1.1.6 also `set:`, `asof:`, `lsn:`, `ts:` | `full` reads the last full (or level 0) backup and ignores the differential and incremental ones. `set:<id>`: one backup set (SQL Server `backup_set_uuid`; RMAN `<stamp>.<count>`). `asof:<YYYY-MM-DDTHH:MM:SS>`: the newest backup finished (RMAN: checkpoint) at or before that time. `lsn:<lsn>` / `ts:<time>`: `backup_mssql` at a point in time, as `ASOF(...)` (below) |
 
 Any other value stops the run before anything is read. The driver options `restore_mode` and
 `restore_point` (`adbc.arpemsbackup.…` / `adbc.arpeorabackup.…`) in `--sourceconnectstring` do the same
 and win over the variables.
+
+### A table at a point in time (`backup_mssql`, 1.1.6+)
+
+Give the full (and differential) backup with the log backups, and end the `--query` with
+`ASOF(ts:<YYYY-MM-DDTHH:MM:SS[.fff]>)` or `ASOF(lsn:<lsn>)`:
+
+```bash
+./FastTransfer \
+  --sourceconnectiontype backup_mssql \
+  --sourceserver "/backups/erp" \
+  --sourcedatabase "erp_full.bak;erp_log_*.trn" \
+  --query "SELECT * FROM dbo.orders ASOF(ts:2026-12-07T10:15:00)" \
+  --targetconnectiontype adbc_pgsql ...
+```
+
+- The table is read as `RESTORE ... WITH STOPAT` / `STOPATMARK` would leave it: the log applied up to
+  the point, the transactions still open there undone. The time is the server's local time; the LSN as
+  `fn_dblog` writes it or as the number of `msdb`.
+- `Physical` streams and `--loadmode Create` all read the same point. The log says which point was read.
+- Without a query: `FASTTRANSFER_BACKUP_RESTORE_POINT=ts:...` or `lsn:...`. An `ASOF` clause wins over the
+  variable (with a note in the log); `ASOF` together with a `restore_point` in `--sourceconnectstring` is
+  refused: one point per read. `ASOF` on another source type than `backup_mssql` is refused.
+- **Prerequisites**: the database in the **FULL** recovery model (a `BULK_LOGGED` bulk load before the
+  point is refused); a full (or differential) backup and **every log backup up to the point, with no
+  gap** (a point before the base or after the last log is refused); the certificate for log backups
+  taken `WITH ENCRYPTION`. **No Change Data Capture, no change tracking**: nothing to enable on the
+  source database or table.
+- Not supported: the log of a TDE database, In-Memory OLTP tables. Without accelerated database
+  recovery, a LOB value or a bulk load changed by a transaction still open at the point is refused,
+  naming the table and the transaction.
 
 ### The backup index
 
@@ -298,9 +360,6 @@ backup); the next reads reuse it and start at once.
   was indexed in 5.5 s). Two environment variables of the driver go back to the 1.1.0 behaviour:
   `ARPEMSBACKUP_DIRECT_IO=0` reads through the file cache, `ARPEMSBACKUP_SINGLE_PASS=0` indexes in two
   passes.
-- `adbc.arpemsbackup.index_threads_per_backup_file` (in `--sourceconnectstring`, 2 by default, from 1
-  to 16) sets how many threads read the block table of each compressed backup file. In 1.1.1 it only
-  applies with `ARPEMSBACKUP_SINGLE_PASS=0`.
 
 ### Driver options in a connection string
 
@@ -308,26 +367,30 @@ backup); the next reads reuse it and start at once.
 driver's own options separated by `;`:
 
 ```
---sourceconnectstring "adbc.arpemsbackup.path=D:\MSSQLBACKUP;adbc.arpemsbackup.file=tpch_full.bak;adbc.arpemsbackup.index_threads_per_backup_file=4"
+--sourceconnectstring "adbc.arpemsbackup.path=D:\MSSQLBACKUP;adbc.arpemsbackup.file=tpch_full.bak;adbc.arpemsbackup.restore_log=false"
 ```
 
 `path` is the directory (`--sourceserver`), `file` the file names or patterns (`--sourcedatabase`);
 `certificate` and `certificate_password` stand for `--sourceuser` / `--sourcepassword`, and `index_dir`
-for `FASTTRANSFER_INDEX_DIR`. Prefer the usual flags when no driver option is needed. With 1.1.1 the
-thread count of this example only takes effect with `ARPEMSBACKUP_SINGLE_PASS=0` (see above).
+for `FASTTRANSFER_INDEX_DIR`. Prefer the usual flags when no driver option is needed.
 
 ### Limits
 
 - The target must be an `adbc_*` type.
 - Only the `None` and `Physical` parallel methods.
-- A query cannot filter or join: it selects columns of one table.
+- A query cannot filter (`WHERE`) or join, but selecting a subset of the columns works.
 - Not available on Linux ARM64.
-- `--loadmode Create` with a backup source is not tested in 1.1.0 (release notes).
+- `--loadmode Create`: from 1.1.4 a SQL Server backup gives the declared column types; with an Oracle RMAN
+  backup it is not tested yet: test on a sample first.
 
 ## Credentials without leaking them
 
-FastTransfer reads credentials from its flags only. Keep secrets in shell variables (or a secret store)
-and reference them:
+From 1.2, give a **secret reference** instead of the password: `--targetpassword '{secret:wincred:DWH_PROD_loader}'`,
+or `Password={secret:...}` in a connection string. The stores (Windows Credential Manager, KeePass, secret
+files for systemd / Docker / Kubernetes, environment variables) and the rules are in secrets.md.
+
+Before 1.2 FastTransfer reads credentials from its flags only: keep them in shell variables and let the
+shell expand them (the password then shows in the process list):
 
 ```bash
 export FT_SOURCE_PASSWORD='...'
@@ -339,7 +402,7 @@ export FT_SOURCE_PASSWORD='...'
 ```
 
 Passwords given with `--sourcepassword` / `--targetpassword` or inside a connection string are masked in
-console, file and database logs.
+console, file and database logs; a secret reference is logged by its name (`secret wincred:DWH_PROD_loader`).
 
 ## Source query dialects (1.0+)
 
