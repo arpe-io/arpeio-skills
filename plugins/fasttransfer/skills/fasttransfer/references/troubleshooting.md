@@ -3,7 +3,9 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel debug` (or `verbose`) and a recognisable `--runid`.
-2. Check `--version`. `--loadmode Create`, `--inferdatatype`, the backup sources (`backup_mssql`,
+2. Check `--version`. Secret references (`{secret:...}`) and the `FASTTRANSFER_SECRETS_*` variables need
+   1.2; `ASOF(...)`, the `.trn` log backups applied and the TLS profiles (`FASTTRANSFER_*_STRICT_SECURITY`)
+   need 1.1.6; `--loadmode Create`, `--inferdatatype`, the backup sources (`backup_mssql`,
    `backup_rman`) and `FASTTRANSFER_ADBC_SSLMODE` need 1.1; the `adbc_*` types and `Physical` need 1.0;
    `DBPartition`, `Timepartition` and
    `FASTTRANSFER_DATEFORMAT` need 0.18; the env vars `FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES` and
@@ -50,7 +52,7 @@
 | `Ntile` on an Oracle (`oraodp`) or MySQL source: fails with a `--query`, splits the rows wrongly with a table (1.0 and older) | Fixed in 1.1. Before, use `RangeId` on a numeric key, or `Physical` on Oracle |
 | SQL Server: *"the tcp: prefix is not accepted (the connection is TCP anyway)…"* or *"a port after a named instance is written with a comma…"* (1.1+) | Drop `tcp:`, and write `host\INSTANCE,port`. Accepted forms: `host`, `host:port`, `host,port`, `host\INSTANCE`, `host\INSTANCE,port` |
 | SQL Server native types (`mssql`, `msbulk`, `msoledbsql`) with `host:port`: the connection hangs or fails after the connect timeout (1.0 and older) | `host:port` is accepted since 1.1. Before, write `host,port` |
-| `pgcopy` target, non-`pgcopy` source: fractional seconds lost, binary values loaded as the text `System.Byte[]`, a column with an upper case or spaced name not found (1.0 and older) | Fixed in 1.1. The time zone shift of `timestamptz` is not (see "Known limitations in 1.1") |
+| `pgcopy` target, non-`pgcopy` source: fractional seconds lost, binary values loaded as the text `System.Byte[]`, a column with an upper case or spaced name not found (1.0 and older) | Fixed in 1.1. The time zone shift of `timestamptz` is not (see "Known limitations in 1.1 and 1.2") |
 | `--sourcetrusted` together with `--sourceuser` | Not allowed. Use integrated auth or user/password, not both (same on the target side) |
 | `--query` together with `--fileinput` | Not allowed. Use one of them |
 | `nzcopy` source type rejected | Not a CLI value. Use `nzsql` (or `nzbulk`, work in progress) |
@@ -62,8 +64,21 @@
 | Database unreachable from Docker with `localhost` | Use `host.docker.internal` or the host IP |
 | `$PARTITION…` broken in PowerShell | Escape `$` with a backtick inside double quotes |
 | Double quotes inside `--query` | Double them: `"select * from ""tpch_10"".orders"` |
-| Wants cloud files (`s3://`, `gs://`…) | Not documented for FastTransfer 1.1. Download the files first |
+| Wants cloud files (`s3://`, `gs://`…) | Not documented for FastTransfer 1.2. Download the files first |
 | Wants to export to files | That's FastBCP, not FastTransfer |
+
+## Secret references (1.2+)
+
+| Symptom / mistake | Fix |
+|---|---|
+| "--targetpassword is not used with --targetconnectstring: the secret would not be read. Put the reference in the connection string." (or the source) | With a connection string the password option is not used: put `Password={secret:...}` (or the driver's password key) in the connection string and drop the option |
+| The run stops before connecting, naming a `{secret:...}` reference | The secret cannot be read: missing credential, unknown KeePass entry or wrong KeePass key, missing or unreadable file, unset variable. Check the store, the path (exact case and spaces of the KeePass groups and title) and the account the job runs under |
+| PowerShell: the password is wrong although the secret is right | The reference was not single-quoted: `{...}` is a script block. Write `'{secret:wincred:NAME}'` |
+| `wincred`: the secret is found interactively, not in the scheduled job | Each Windows account reads its own Credential Manager: create the credential logged on as the job's account. A task set to "Do not store password" cannot read it |
+| `env`: the variable is set but not found (Linux) | Export it (`export DWH_PWD`), or set it in the environment of the FastTransfer process |
+| `file`: warning that other users can read a secret file | `chmod 600` the file (or `0400` in a Kubernetes secret volume) |
+| Oracle native type (`oraodp`, `orabulk`, `oradirect`) stops naming the reference | The secret holds both `'` and `"`, which their connection string cannot carry. Change the password |
+| Login fails with `{secret:...}` on 1.1 or older | No secret references before 1.2: the reference is sent as the password itself. Upgrade, or use trusted authentication |
 
 ## ADBC (`adbc_*`, 1.0+)
 
@@ -85,6 +100,10 @@
 | Parallel load into an `adbc_db2` target fails at volume with *SQLCODE -911 SQLSTATE 40001* (1.0) | Lock escalation between the streams. Fixed in 1.1, where each stream commits every 50,000 rows. On 1.0, use `--parallelmethod None`, or a `--targetconnectstring` with `adbc.arpedb2.ingest.commit_interval_rows=50000` |
 | `adbc_netezza` or `adbc_pgsql` cannot connect to a server without TLS, or with an old TLS version only | The drivers negotiate TLS by default. 1.1+: set `FASTTRANSFER_ADBC_SSLMODE` (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`). 1.0: put the driver's `sslmode` in the connection string (`adbc.arpenz.sslmode=`, `adbc.arpepgsql.sslmode=`) |
 | "FASTTRANSFER_ADBC_SSLMODE='…' is not a valid sslmode" | Use one of `disable`, `prefer`, `require`, `verify-ca`, `verify-full`. The run stopped before connecting |
+| "FASTTRANSFER_SOURCE_STRICT_SECURITY='…' is not a valid TLS profile…" (or TARGET) | Use `default`, `pqc`, `cnsa2` or `cnsa1` (1.1.6+). The run stopped before connecting |
+| "The connection string sets the TLS profile twice…" | Keep one `tls_profile` (or `TLS Profile`, `TlsProfile`, `?tls_profile=` in the `uri=`) per end |
+| Connection fails with `pqc` or `cnsa2` | The server does not offer TLS 1.3 with ML-KEM, by design. On `adbc_mssql` these profiles use TDS 8.0 strict encryption (SQL Server 2022+, Azure SQL, Fabric) and verify the server certificate: it must chain to a trusted CA, or give `adbc.arpemssql.tls_ca_file`. Use `cnsa1` or `default` for an older server |
+| Warning: a `*_STRICT_SECURITY` variable is ignored | The connection type of that end is native: TLS profiles apply to `adbc_*` types only |
 | Time zone offsets differ from the source (SQL Server `datetimeoffset`, Oracle `TIMESTAMP WITH TIME ZONE`, Teradata) | They arrive as the same instant in UTC (`+00:00`) |
 | Driver warnings no longer on stderr | They go to FastTransfer's log. Add `arpeio.adbc.warnings_to_stderr=true` to the connection string to also get the raw output |
 | `adbc_db2` source or target: *column … has CCSID 923, which this driver cannot decode* (also 850, 1252, 5348) | The Db2 database uses a single-byte code page. Upgrade to 1.1.1 (ArpeDb2 0.4.4), which converts these four. Another CCSID is still refused |
@@ -125,10 +144,17 @@
 | The first read of a backup takes minutes before any row | The driver builds the index of the backup; the next reads reuse it |
 | Warning "Backup index not saved: …" and every run indexes the backup again | The index directory cannot be written. Set `FASTTRANSFER_INDEX_DIR` to a writable directory (or fix `adbc.arpemsbackup.index_dir` / `adbc.arpeorabackup.index_dir` when the connection string sets it) |
 | "FASTTRANSFER_INDEX_DIR must be a fully qualified path…" | Give the full path, with its drive on Windows |
-| "FASTTRANSFER_BACKUP_RESTORE_POINT must be one of …" / "FASTTRANSFER_BACKUP_RESTORE_MODE must be one of …" | `latest` or `full` for the point, `strict` or `best_effort` for the mode |
+| "FASTTRANSFER_BACKUP_RESTORE_POINT must be one of …" / "FASTTRANSFER_BACKUP_RESTORE_MODE must be one of …" | `latest`, `full`, and from 1.1.6 `set:`, `asof:`, `lsn:`, `ts:` for the point; `strict` or `best_effort` for the mode |
+| The `.trn` log backups given are not applied (1.1.0 to 1.1.5) | Before 1.1.6 they are ignored without a word: the table is read as in the full / differential backup. Upgrade |
+| "ASOF(...) reads a SQL Server backup at a point in time: -c backup_mssql only, not …" | `ASOF` is for `backup_mssql` only. Remove it, or read the backup files |
+| "ASOF takes lsn:<lsn> or ts:<YYYY-MM-DDTHH:MM:SS[.fff]>, not '…'" | Write `ASOF(ts:2026-12-07T10:15:00)` (server local time) or `ASOF(lsn:…)` |
+| "ASOF(...) is given more than once in the query…" | One point per read |
+| "The query reads ASOF(…) and the source connection string sets …restore_point=…: give the point once." | Keep the `ASOF` clause or the `restore_point` option, not both |
+| A point in time is refused: before the full backup, after the last log backup, or a gap in the log chain | Give the full (or differential) backup and every log backup up to the point. The database must be in the FULL recovery model: a `BULK_LOGGED` bulk load before the point is refused |
+| A point in time is refused naming a table and a transaction | Without accelerated database recovery, a LOB value or a bulk load changed by a transaction still open at the point cannot be rebuilt exactly. Pick another point. The log of a TDE database and In-Memory OLTP tables are not supported |
 | Backup source on Linux ARM64 | Not available: Windows x64 and Linux x64 only |
 
-## Known limitations in 1.1
+## Known limitations in 1.1 and 1.2
 
 - **Native `pgcopy` target from a source that is not `pgcopy`**: `timestamptz` can be shifted by the
   server time zone, without an error. 1.1 fixed the fractional seconds and the binary values (`bytea`
@@ -165,7 +191,8 @@
   target was truncated, and the target is left empty. A backup source checks before truncating; an
   Oracle source does not.
 - **Not tested against a real database in 1.1.0**: `--loadmode Create` with ClickHouse, Netezza or SAP
-  HANA (source or target), with Teradata as a target, and with the backup sources; `NZDataSlice`
+  HANA (source or target), with Teradata as a target, and with Oracle RMAN backups (SQL Server backups
+  give their declared types from 1.1.4); `NZDataSlice`
   (`Physical` on Netezza) with a `--query`. Test on a sample first, and say so to the user.
 
 ## Facts checked against the source code
@@ -235,3 +262,23 @@ The docs were corrected to match these, but older copies (and other sites) may s
   `NUMBER` holding infinity reads as `Infinity` / `+inf` instead of failing the query (a decimal or
   integer target refuses it). Bundled drivers: ArpeMSSQL 0.8.4, ArpePGSQL 0.5.6, ArpeOracle 0.4.9,
   ArpeNetezza 0.3.12, ArpeDb2 0.4.4, ArpeTeradata 0.3.8, ArpeMSBackup 0.5.0, ArpeOraBackup 0.3.1.
+- **1.1.2, 1.1.3, 1.1.5**: no CLI change; newer bundled backup drivers (ArpeMSBackup 0.6.0, 0.7.0, 0.8.1).
+- **1.1.4**: `--loadmode Create` from a SQL Server backup gives the column types declared in the backup.
+  ArpeMSBackup 0.8.0, ArpeOraBackup 0.4.0.
+- **1.1.6**: `backup_mssql` reads a table **at a point in time**: `ASOF(ts:...)` / `ASOF(lsn:...)` at the end
+  of `--query`, or `FASTTRANSFER_BACKUP_RESTORE_POINT=ts:|lsn:`; the `.trn` log backups among the files
+  are applied (they were ignored without a word before; `adbc.arpemsbackup.restore_log=false` keeps the
+  old reading); `FASTTRANSFER_BACKUP_RESTORE_POINT` also takes `set:` and `asof:`. TLS profiles for the
+  `adbc_*` types, post-quantum included: `FASTTRANSFER_SOURCE_STRICT_SECURITY` /
+  `FASTTRANSFER_TARGET_STRICT_SECURITY` = `default`, `pqc`, `cnsa2`, `cnsa1`. Bundled drivers: ArpeMSSQL
+  0.8.8, ArpePGSQL 0.5.10, ArpeOracle 0.5.2, ArpeNetezza 0.3.15, ArpeDb2 0.4.7, ArpeTeradata 0.4.2,
+  ArpeMSBackup 0.9.0, ArpeOraBackup 0.4.0.
+- **1.2.0**: **secret references** instead of passwords, `{secret:<store>:<path>}` in `--sourcepassword` /
+  `--targetpassword` or in any key of a connection string, from the Windows Credential Manager
+  (`wincred`), a KeePass database (`keepass`), secret files (`file`: systemd credentials, Docker and
+  Kubernetes secrets) or environment variables (`env`); `Secrets` section of the settings file and the
+  `FASTTRANSFER_SECRETS_*` variables (secrets.md). **Behaviour change**: a reference in a password option
+  is refused when the same side's connection string is given. Column names holding emoji work with
+  `--mapmethod Name`; log masking hardened. Bundled drivers: ArpeMSSQL 0.8.10, ArpePGSQL 0.5.11,
+  ArpeOracle 0.5.3, ArpeNetezza 0.3.16, ArpeDb2 0.4.8, ArpeTeradata 0.4.3, ArpeMSBackup 0.10.0,
+  ArpeOraBackup 0.4.1.

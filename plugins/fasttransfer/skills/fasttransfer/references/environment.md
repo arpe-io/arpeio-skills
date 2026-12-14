@@ -101,6 +101,9 @@ docker run --rm \
   database on the host. Integrated (trusted) auth generally doesn't work from a Linux container; use SQL
   logins.
 - File paths in `read_*` are container paths (`/data/...`): mount the folder with `-v`.
+- 1.2+: rather than a password expanded on the command line, mount the secret under `/run/secrets`
+  (Docker Compose `secrets:`, a Kubernetes secret volume) and pass `--targetpassword '{secret:file:<name>}'`;
+  the license file can be mounted the same way and given as `--license /run/secrets/<name>` (secrets.md).
 - `docker run --rm arpeio/fasttransfer:latest '-?'` prints the help.
 
 Integrations: Airflow (DockerOperator), Kestra (Docker Run), the `pg_fasttransfer` PostgreSQL extension
@@ -120,11 +123,18 @@ Integrations: Airflow (DockerOperator), Kestra (Docker Run), the `pg_fasttransfe
 | `FASTTRANSFER_INFER_STRING_MARGIN` | `--loadmode Create --inferdatatype best` (1.1+) | `0` | Margin added to a measured text length: a number of characters (`50`) or a factor from `2x` to `10x` |
 | `FASTTRANSFER_INFER_SAMPLE_PERCENT` | `--loadmode Create --inferdatatype best` (1.1+) | `100` | Percentage of the source read by the profiling scan |
 | `FASTTRANSFER_BACKUP_RESTORE_MODE` | `backup_mssql`, `backup_rman` (1.1+) | `strict` | `best_effort` reads the newest usable version instead of stopping on a backup that cannot be used |
-| `FASTTRANSFER_BACKUP_RESTORE_POINT` | `backup_mssql`, `backup_rman` (1.1+) | `latest` | `full` reads the last full (or level 0) backup and ignores the differential and incremental ones |
+| `FASTTRANSFER_BACKUP_RESTORE_POINT` | `backup_mssql`, `backup_rman` (1.1+) | `latest` | `full` reads the last full (or level 0) backup and ignores the differential and incremental ones. From 1.1.6: `set:<id>` (one backup set), `asof:<time>` (newest backup at or before), and for `backup_mssql` `lsn:<lsn>` / `ts:<time>` (a point in time, the log applied up to it) |
 | `FASTTRANSFER_INDEX_DIR` | `backup_mssql`, `backup_rman` (1.1+) | user cache directory | Directory of the backup indexes (a fully qualified path) |
+| `FASTTRANSFER_SOURCE_STRICT_SECURITY` / `FASTTRANSFER_TARGET_STRICT_SECURITY` | every `adbc_*` source / target (1.1.6+) | not set | TLS profile of that end: `default`, `pqc` (post-quantum ML-KEM), `cnsa2`, `cnsa1`. A `tls_profile` in the connection string wins; otherwise the host-wide `ARPEIO_ADBC_TLS_PROFILE` applies. Ignored with a warning on a native type |
+| `FASTTRANSFER_SECRETS_STORE` | secret references (1.2+) | `wincred` on Windows, `file` on Linux | Store of `{secret:<path>}` written without a store: `env`, `wincred`, `keepass` or `file` |
+| `FASTTRANSFER_SECRETS_KEEPASS_FILE` | `keepass` store (1.2+) | – | The KeePass database (`.kdbx`) |
+| `FASTTRANSFER_SECRETS_KEEPASS_KEY` | `keepass` store (1.2+) | `password` when a master password is given, else `useraccount` on Windows | `password`, `keyfile:<path>`, `useraccount` (Windows), or several joined by `+` |
+| `FASTTRANSFER_SECRETS_KEEPASS_PASSWORD` | `keepass` store (1.2+) | – | The master password, or a reference to it in another store (`{secret:wincred:KeePassMaster}`). Never in a file |
+| `FASTTRANSFER_SECRETS_FILE_DIR` | `file` store (1.2+) | `$CREDENTIALS_DIRECTORY`, else `/run/secrets` | Directory of the secret files |
 
-Details: parameters.md for the `FASTTRANSFER_INFER_*` variables, connections.md for TLS and the backup
-variables. An invalid value of one of these 1.1 variables stops the run when it applies (the
+Details: parameters.md for the `FASTTRANSFER_INFER_*` variables, connections.md for TLS, the TLS profiles
+and the backup variables, secrets.md for the `FASTTRANSFER_SECRETS_*` variables (they win over the
+`Secrets` section of the settings file). An invalid value of one of these 1.1 variables stops the run when it applies (the
 `FASTTRANSFER_INFER_*` ones are ignored, with a warning, without `--loadmode Create`).
 
 ```bash
@@ -150,7 +160,8 @@ $env:FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES = "120"
     (`PG_FastTransferLogs`). If the log database is unreachable, FastTransfer fails and refuses to continue.
 - `MinimumLevel` in the settings file sets the level; `--loglevel` overrides it. `Fatal` is only available
   through the settings file.
-- Passwords are masked in all sinks.
+- Passwords are masked in all sinks. A secret reference (1.2+) is logged by its name, never its value:
+  `Target password : secret wincred:DWH_PROD_loader`.
 - With `adbc_*` (1.0+), the drivers' warnings (licence about to expire, password sent without TLS…) go to
   the same sinks, labelled with the connection type (`WARN adbc_db2 driver: …`).
 - Set `--runid` from the scheduler to correlate runs.

@@ -1,6 +1,6 @@
 ---
 name: fasttransfer
-description: Build, fix, explain or run FastTransfer command lines. FastTransfer (by arpe.io) is a high-performance bulk transfer tool that copies data in parallel between databases (SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2, DuckDB, ODBC/OLE DB sources), natively or through the bundled arpe.io ADBC drivers, loads tables straight from SQL Server backup files (.bak) and Oracle RMAN backup sets without restoring them, imports CSV, Parquet and JSON files into a database through DuckDB, and can create the target table. Use when the user mentions FastTransfer, or wants to copy / migrate / load a table or query from one database to another, bulk load files into a database, choose a parallel transfer method, or troubleshoot a FastTransfer run.
+description: Build, fix, explain or run FastTransfer command lines. FastTransfer (by arpe.io) is a high-performance bulk transfer tool that copies data in parallel between databases (SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2, DuckDB, ODBC/OLE DB sources), natively or through the bundled arpe.io ADBC drivers, loads tables straight from SQL Server backup files (.bak, and .trn log backups for a table at a point in time) and Oracle RMAN backup sets without restoring them, reads database passwords as secret references (Windows Credential Manager, KeePass, systemd / Docker / Kubernetes secrets, environment variables), imports CSV, Parquet and JSON files into a database through DuckDB, and can create the target table. Use when the user mentions FastTransfer, or wants to copy / migrate / load a table or query from one database to another, bulk load files into a database, choose a parallel transfer method, or troubleshoot a FastTransfer run.
 ---
 
 # FastTransfer
@@ -12,7 +12,7 @@ FastTransfer reads a table or query from a **source** and bulk loads it into a *
 Goal: produce **one correct, copy-pasteable command** for the user's OS and shell, built only from
 documented parameters. Never invent hosts, credentials, table or column names, or paths: ask.
 
-Facts below reflect FastTransfer **1.1.1**. Detailed references (load only what you need):
+Facts below reflect FastTransfer **1.2.0**. Detailed references (load only what you need):
 
 | Need | File |
 |---|---|
@@ -20,14 +20,14 @@ Facts below reflect FastTransfer **1.1.1**. Detailed references (load only what 
 | Every CLI flag with defaults and allowed values; creating the target table (`--loadmode Create`, `--inferdatatype`) | [references/parameters.md](references/parameters.md) |
 | Parallel methods, distribute key, degree | [references/parallelism.md](references/parallelism.md) |
 | Importing CSV, Parquet, JSON files (DuckDB `read_*`) | [references/files.md](references/files.md) |
+| Passwords as secret references (`{secret:...}`, 1.2+): stores, settings, examples | [references/secrets.md](references/secrets.md) |
 | Install, license, Docker, env vars, logging | [references/environment.md](references/environment.md) |
 | Complete commands from the docs | [references/examples.md](references/examples.md) |
 | Pitfalls, known limitations, version notes | [references/troubleshooting.md](references/troubleshooting.md) |
 
 If something is not covered there, read the official docs instead of guessing:
-https://fasttransfer-docs.arpe.io/latest/llms-full.txt. When that site still describes 1.0, the
-reference for the 1.1 additions (`--loadmode Create`, `--inferdatatype`, `backup_*`) is the `README.md`
-shipped in the FastTransfer zip.
+https://fasttransfer-docs.arpe.io/latest/llms-full.txt (1.2; the 1.1 pages are under `/1.1/`). The
+`README.md` shipped in the FastTransfer zip describes the same version as the binary.
 
 ## Check the installed version
 
@@ -35,21 +35,25 @@ When you can run commands, run `./FastTransfer --version` (Windows: `.\FastTrans
 before building a command; otherwise ask for the version when it matters (a rejected flag, an unexpected
 error).
 
-- **1.1** → use this skill as is. 1.1.1 changes no flag; it bundles newer drivers (troubleshooting.md,
-  version notes). On 1.1.0: `adbc_db2` refuses a database with a single-byte code page (CCSID 923, 850,
+- **1.2** → use this skill as is.
+- **1.1** → no secret references: a `{secret:...}` is sent to the database as the password itself. Use
+  trusted authentication, or a shell variable expanded on the command line (it shows in the process
+  list). 1.1.6 has `ASOF(...)`, the `.trn` log backups applied and the TLS profiles; **1.1.0 to 1.1.5
+  have none of them and ignore `.trn` files without a word** (the table is read as in the full backup).
+  Create from a SQL Server backup takes the declared types from 1.1.4. On 1.1.0: `adbc_db2` refuses a database with a single-byte code page (CCSID 923, 850,
   1252, 5348), and `backup_mssql` has no `ARPEMSBACKUP_DIRECT_IO` / `ARPEMSBACKUP_SINGLE_PASS`.
-  Recommend 1.1.1.
+  Recommend 1.2.
 - **1.0** → no `--loadmode Create` and no `--inferdatatype`: the target table must exist, and
   `--loadmode Replace` behaves like `Append` there. No `backup_mssql` / `backup_rman` sources. No
   `FASTTRANSFER_ADBC_SSLMODE`: put the driver's `sslmode` in the connection string. With the native SQL
   Server types write a port as `host,port` (`host:port` is accepted from 1.1). A `--query` holding
   `QUALIFY`, a named `WINDOW` or `CONNECT BY` loses that clause when a parallel method adds its
   predicate, and `Ntile` on an Oracle or MySQL source fails with a query and splits the rows wrongly
-  with a table (troubleshooting.md). Recommend 1.1.
+  with a table (troubleshooting.md). Recommend 1.2.
 - **0.18** → as 1.0, and no `adbc_*` types (Db2 goes through `odbc`) and no `Physical`: write the engine
   name instead (`Ctid`, `Rowid`, `Physloc`, `NZDataSlice`, see parallelism.md). Don't use `--useworktables`
   with `msbulk` / `pgcopy`, and avoid `Ntile` / `DataDriven` on a date or timestamp key or on a key
-  holding NULLs: both lose rows without an error there (troubleshooting.md). Recommend 1.1.
+  holding NULLs: both lose rows without an error there (troubleshooting.md). Recommend 1.2.
   Before 0.18.2, always pass `--license` with the full path of the file.
 - **0.17** → as 0.18, and `DBPartition`, `Timepartition` and `FASTTRANSFER_DATEFORMAT` don't exist yet:
   use `DataDriven` (e.g. on `YEAR(col)` or a `$PARTITION` function) or `Ntile` instead.
@@ -61,12 +65,15 @@ error).
 ## Workflow
 
 1. **Source** – engine → `--sourceconnectiontype`; `--sourceserver`, `--sourcedatabase`, auth
-   (`--sourcetrusted`, `--sourceuser`/`--sourcepassword`, or `--sourceconnectstring`).
+   (`--sourcetrusted`, `--sourceuser`/`--sourcepassword`, or `--sourceconnectstring`; on 1.2 the password
+   is a secret reference, see "Secrets" below).
    For files: `--sourceconnectiontype duckdbstream --sourceserver ":memory:"` + a `read_csv` /
    `read_parquet` / `read_json` query (see files.md).
    For a SQL Server `.bak` or an Oracle RMAN backup (1.1+): `backup_mssql` / `backup_rman`,
    `--sourceserver` = the directory of the backup files, `--sourcedatabase` = their names or patterns
-   (`;` separated), no database credentials, and an `adbc_*` target (see connections.md).
+   (`;` separated), no database credentials, and an `adbc_*` target (see connections.md). With
+   `backup_mssql` 1.1.6+, add the `.trn` log backups to read the table at the end of the log, or at a
+   point in time with `ASOF(ts:...)` / `ASOF(lsn:...)` at the end of `--query`.
 2. **What to read** – `--sourceschema` + `--sourcetable`, or `--query` / `--fileinput`. If both a table
    and a query are given, the query is used (keep schema/table when the parallel method needs them).
 3. **Target** – engine → `--targetconnectiontype` (table below); `--targetserver`,
@@ -112,7 +119,7 @@ rule that applies:
    limitation of that pair if there is one).
 2. Db2 is one end and the other end is one of the six ADBC engines: `adbc_*` on both ends.
 3. Both ends are ADBC engines and the native pair has an entry in troubleshooting.md, "Known
-   limitations in 1.1": when the user's table is known to hit it (e.g. the column types named there),
+   limitations in 1.1 and 1.2": when the user's table is known to hit it (e.g. the column types named there),
    write the `adbc_*` pair and say why; when unknown, write the native command and mention the
    limitation and the `adbc_*` alternative in one sentence. `adbc_*` needs the ADBC driver block in
    the license.
@@ -185,13 +192,15 @@ keep `Physloc`). Then set `--degree` (default `-4` = cores/4; `0` = all cores; `
 - **Backup sources** (`backup_mssql`, `backup_rman`, 1.1+): `adbc_*` target only (another target is
   refused before anything runs); Windows x64 and Linux x64 only; `--parallelmethod None` or `Physical`
   only. The source is `--sourceschema` + `--sourcetable`, or a `--query` of the form
-  `SELECT * | col [, col...] FROM [schema.]table` (`TOP n` too with `backup_mssql`): no `WHERE`, no
-  join. `--sourceuser` / `--sourcepassword` are not database credentials: they name the certificate
+  `SELECT * | col [, col...] FROM [schema.]table` (`TOP n` too with `backup_mssql`, and from 1.1.6 a final
+  `ASOF(ts:...)` / `ASOF(lsn:...)`): no `WHERE`, no join. `--sourceuser` / `--sourcepassword` are not database credentials: they name the certificate
   key file of an encrypted SQL Server backup and its password. Give the full backup with its
   differentials and every stripe (`backup_mssql`), or the level 0 with its incrementals
   (`backup_rman`): the latest version the files hold is read. Before proposing
   `FASTTRANSFER_BACKUP_RESTORE_MODE=best_effort` or `FASTTRANSFER_BACKUP_RESTORE_POINT=full`, say that
-  they can read an older version of the table (connections.md).
+  they can read an older version of the table (connections.md). A point in time needs the FULL recovery
+  model and every log backup up to the point, with no gap; no CDC is needed. `ASOF` is `backup_mssql`
+  only, and refused together with a `restore_point` in `--sourceconnectstring`.
 - SQL Server `--sourceserver` / `--targetserver`: `host`, `host:port` (1.1+), `host,port`,
   `host\INSTANCE` or `host\INSTANCE,port`. Never `tcp:host` nor `host\INSTANCE:port`: 1.1 refuses them
   before any connection.
@@ -206,10 +215,21 @@ keep `Physloc`). Then set `--degree` (default `-4` = cores/4; `0` = all cores; `
 ## Secrets
 
 - Never put a real password or license content in a command you show. Prefer `--sourcetrusted` /
-  `--targettrusted`; otherwise reference shell variables set beforehand, e.g.
-  `--sourcepassword "$FT_SOURCE_PASSWORD"` (bash) or `--sourcepassword $env:FT_SOURCE_PASSWORD`
-  (PowerShell). FastTransfer does not read such variables itself; the shell expands them.
-- FastTransfer masks passwords in its logs, but not in shell history.
+  `--targettrusted`.
+- **1.2+: write a secret reference**, never the password: `--targetpassword '{secret:<store>:<path>}'`,
+  or `Password={secret:...}` inside a connection string. Stores: `wincred` (Windows Credential Manager,
+  default on Windows), `keepass`, `file` (systemd credentials, Docker / Kubernetes secrets, default on
+  Linux), `env` (an environment variable of the process). Ask which store the user has; when unknown,
+  use the platform default and say how to create the secret (secrets.md).
+- **Single quotes** around the reference, in PowerShell above all (`{...}` is a script block there).
+- A reference in `--sourcepassword` / `--targetpassword` is **refused** when the same side has a
+  `--sourceconnectstring` / `--targetconnectstring`: put it in the connection string.
+- Never write `--targetpassword $env:X` / `"$X"` on 1.2: the shell puts the password in the process
+  arguments; write `'{secret:env:X}'` instead.
+- Before 1.2 (no references): shell variables set beforehand, e.g. `--sourcepassword "$FT_SOURCE_PASSWORD"`
+  (bash) or `--sourcepassword $env:FT_SOURCE_PASSWORD` (PowerShell); say that the password then shows in
+  the process list.
+- FastTransfer masks passwords in its logs and logs a reference by its name, never its value.
 
 ## Shell conventions
 
@@ -226,15 +246,16 @@ connection → target schema / table → load behaviour → parallelism → adva
 ## Example
 
 PostgreSQL table to SQL Server on Linux, parallel on the physical row location (resolved to Ctid),
-target emptied first:
+target emptied first, source password read from a secret file (1.2+, e.g. a systemd credential or a
+Docker secret):
 
 ```bash
 ./FastTransfer \
   --sourceconnectiontype pgcopy \
   --sourceserver "pg01:5432" \
   --sourcedatabase "sales" \
-  --sourceuser "$FT_SOURCE_USER" \
-  --sourcepassword "$FT_SOURCE_PASSWORD" \
+  --sourceuser "etl_reader" \
+  --sourcepassword '{secret:file:pg01_etl_reader}' \
   --sourceschema "public" \
   --sourcetable "orders" \
   --targetconnectiontype msbulk \
