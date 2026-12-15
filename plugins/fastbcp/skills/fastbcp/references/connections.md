@@ -21,7 +21,7 @@
 | `clickhouse` | ClickHouse | |
 | `odbc` | Any ODBC source (e.g. Db2 with IBM's ODBC / CLI driver: for Db2 to Parquet, prefer `adbc_db2`, 1.7+; keep `odbc` for other formats or Db2 for z/OS) | Needs `--dsn` or `--sourceconnectstring`, and the ODBC driver installed |
 | `oledb` | Any OLE DB source | Windows only. Needs `--provider` (e.g. `MSOLEDBSQL`, `NZOLEDB`, `OraOLEDB.Oracle`) |
-| `backup_mssql` (1.5+) | SQL Server full and, since 1.6.7, differential backup files (`.bak`), read without restoring them and without a SQL Server instance (embedded ArpeMSBackup ADBC driver) | Parquet only, x64 only; no database credentials (`--user` / `--password` name the certificate key of an encrypted backup, 1.6.6+). See below |
+| `backup_mssql` (1.5+) | SQL Server full and, since 1.6.7, differential backup files (`.bak`), and since 1.7.5 log backups (`.trn`), read without restoring them and without a SQL Server instance (embedded ArpeMSBackup ADBC driver) | Parquet only, x64 only; no database credentials (`--user` / `--password` name the certificate key of an encrypted backup, 1.6.6+). See below |
 | `backup_rman` (1.6.0+) | Oracle RMAN backup sets, full and, since 1.6.8, incremental, read without restoring them and without an Oracle instance (embedded ArpeOraBackup ADBC driver) | Parquet only, x64 only; no credentials. See below |
 
 `msoledbsql`, `nzcopy` and `nzoledb` also appear in the docs (e.g. as `Physical` sources) but not in
@@ -59,14 +59,28 @@ PostgreSQL, SAP HANA, Teradata, and Db2 through `adbc_db2` (1.7+). Any other dat
 | `--provider` | `-P` | OLE DB provider (required for `oledb`) |
 | `--applicationintent` | – | `ReadOnly` (default) or `ReadWrite`. `mssql`, `adbc_mssql`, `oledb` only. `ReadOnly` routes to an Always On readable secondary when there is one |
 
-Many doc examples (PostgreSQL, MySQL, ClickHouse) also pass `--port "<port>"`, even though it is not
-listed on the Connection Parameters page. PostgreSQL also accepts `--server "host:port"`. For MySQL and
-ClickHouse, follow the docs' examples and use `--server "host" --port "3306"`.
+Many doc examples (PostgreSQL, MySQL, ClickHouse) pass `--port "<port>"`: **this option does not exist**
+(`Unknown argument found: port`, exit code 2). Give the port in `--server "host:port"` (PostgreSQL, MySQL, Netezza, …;
+SQL Server: `host,port`), or in `--sourceconnectstring`. ClickHouse: use
+`--sourceconnectstring "Host=…;Port=…;Database=…;Username=…;Password=…"`, with the HTTP port of the server.
 
 ## Credentials without leaking them
 
-FastBCP has no built-in env var for the DB user or password. The docs suggest storing them in shell
-variables (for example `FASTBCP_USER` / `FASTBCP_PASSWORD`) and referencing them:
+Since 1.8.1, give a **secret reference** instead of the password: FastBCP reads the secret when the run starts, so the
+command line, the scheduler and the logs only hold its name. Stores: Windows Credential Manager, KeePass, secret files
+(systemd, Docker, Kubernetes), environment variables. All the rules: [secrets.md](secrets.md).
+
+```bash
+./FastBCP ... --user "reader" --password '{secret:file:dwh_reader}' ...
+./FastBCP ... --sourceconnectstring "Server=dwhserver;Database=DWH;User ID=reader;Password={secret:env:DWH_PWD}" ...
+```
+
+```powershell
+.\FastBCP.exe ... --user "reader" --password '{secret:wincred:DWH_PROD_reader}' ...
+```
+
+Up to 1.7, use shell variables (for example `FASTBCP_USER` / `FASTBCP_PASSWORD`), which the shell expands into the
+arguments (the password shows in the process list):
 
 ```bash
 export FASTBCP_PASSWORD='...'   # or read from a secret store
@@ -105,6 +119,28 @@ Netezza with the OLE DB provider (Windows):
 ```
 --connectiontype "oledb" --provider "NZOLEDB"
 ```
+
+### TLS profiles of the `adbc_*` types (1.8.1+)
+
+`FASTBCP_SOURCE_STRICT_SECURITY` restricts the TLS of an `adbc_*` source: the connection uses the profile or **fails**, it
+never falls back. Set it only when the user asks for such a policy.
+
+| Value | Accepts only |
+|---|---|
+| `default` | The driver's usual TLS |
+| `pqc` | TLS 1.3 with a hybrid post-quantum key exchange (ML-KEM) |
+| `cnsa2` | TLS 1.3, ML-KEM-1024, AES-256 |
+| `cnsa1` | TLS 1.2 or 1.3, P-384, AES-256-GCM |
+
+- `TLS Profile=<value>` in `--sourceconnectstring` wins over the variable. Another value stops the run (exit code 1).
+  Native and backup types ignore the variable, with a warning.
+- The server must support it: `pqc` and `cnsa2` need ML-KEM on the server side (OpenSSL 3.5+, or a recent Windows with
+  these groups enabled). When the handshake fails, check the server first.
+- `adbc_mssql` with `pqc` / `cnsa2` uses strict encryption (SQL Server 2022+, Azure SQL, Fabric) and verifies the
+  certificate: `ServerCertificate=<ca.pem>` for a private CA, `HostNameInCertificate=<name>` for another host name.
+- Other drivers: a profile encrypts, it does not check who the server is; add `SSL Mode=verify-full`.
+- Oracle and Db2: give the TLS port (often `2484` and `50001`). Oracle: not with
+  `FASTBCP_ADBC_ENCRYPTION=requested` or `required`.
 
 ### ADBC connection strings
 
@@ -165,7 +201,7 @@ Per-driver notes:
 
 ## IBM Db2 (`adbc_db2`, 1.7+)
 
-`--connectiontype adbc_db2` reads Db2 through the embedded **ArpeDb2** ADBC driver (ArpeDb2 0.4.0 in 1.7.0, 0.4.4 in 1.7.1), for the
+`--connectiontype adbc_db2` reads Db2 through the embedded **ArpeDb2** ADBC driver (ArpeDb2 0.4.0 in 1.7.0, 0.4.4 in 1.7.1, 0.4.9 in 1.8.1), for the
 metadata and the data steps. It speaks Db2's native protocol: **no IBM client software** (Data Server Driver, CLI,
 ODBC) to install, the same command on Windows and Linux. Db2 SQL dialect.
 
@@ -259,7 +295,8 @@ backups much larger than the RAM work.
   **encrypted backups** (`WITH ENCRYPTION`) too. A damaged or truncated backup stops with an error, and so does
   any [backup that could be the newest and cannot be used](#backups-that-cannot-be-used).
 - Source: `--sourceschema` + `--sourcetable`, or a `--query` limited to
-  `SELECT * | col1, col2, … FROM [schema.]table` (no filter).
+  `SELECT * | col1, col2, … FROM [schema.]table` (no filter), with an optional final `ASOF(…)`
+  ([point in time](#point-in-time-181), 1.8.1+).
 - Parallel methods: `None` or `Physical` only (`Physical` resolves to `Pages`, see parallelism.md).
 - Consistency: without log backups, a backup taken while the database was being written is read as its pages are;
   the transaction log in the backup is not replayed, unless `FASTBCP_APPLY_SOURCEDB_LOGS=true` (1.7.5+). A differential too: taken during writes, it can give other
@@ -297,7 +334,8 @@ taken from it. Always the **whole table**, not what changed. Nothing to set: giv
 
 - FastBCP checks that the differential was taken from that full backup: names and order do not matter. A
   differential holds every change since its full backup, so one is enough.
-- All the files must be in the `--server` directory and be backups of one database: `sales_*.bak`, not `*.bak`.
+- All the files must be backups of one database: `sales_*.bak`, not `*.bak`. Up to 1.7.4, all in the `--server`
+  directory.
 - Encrypted differentials work the same way, with the [key of their certificate](#encrypted-backups-166).
 - The FastBCP logs give the settings (`Backup version to read : restore point "latest", restore mode "strict"`),
   **not the files read**. To be sure of what is read, name exactly the two files.
@@ -396,6 +434,38 @@ What cannot be replayed **fails the export, naming it**:
 - the log of a database under TDE,
 - a log backup `WITH ENCRYPTION` without its key.
 
+#### Point in time (1.8.1+)
+
+`ASOF(…)` at the end of the `--query` reads the table **as it was at that moment**, for example just before a wrong
+`DELETE`, as a `RESTORE … WITH STOPAT` would leave it, the transactions still open there undone:
+
+```bash
+./FastBCP \
+  --connectiontype backup_mssql \
+  --server "/var/opt/mssql/backup" \
+  --database "sales_full.bak;sales_log_*.trn" \
+  --query "SELECT * FROM dbo.orders ASOF(ts:2026-12-07T10:15:00)" \
+  --directory "/export/orders_1015" \
+  --fileoutput "orders.parquet" \
+  --parallelmethod "Physical" \
+  --paralleldegree 4
+```
+
+| Clause | Point |
+|---|---|
+| `ASOF(ts:YYYY-MM-DDTHH:MM:SS[.fff])` | A time, in the **local time of the database server**, not of the client and not UTC |
+| `ASOF(lsn:<lsn>)` | A log sequence number, as `fn_dblog` writes it (`0000002E:00000191:0001`) or as the number in `msdb` |
+
+- Give the full backup, its differential if any, and **every log backup up to the point**, with no gap. The database
+  must be in the `FULL` recovery model; Change Data Capture is not needed.
+- `None` or `Physical`; with `Physical`, every thread reads the same point. The table comes from the `--query`.
+- Without a `--query`: `FASTBCP_BACKUP_RESTORE_POINT=ts:…` or `lsn:…`. The clause wins over the variable.
+- Refused: `ASOF()` without a point or given twice, with a `restore_point` in `--sourceconnectstring`, with
+  `FASTBCP_APPLY_SOURCEDB_LOGS=false`, or with another connection type (`backup_rman` included).
+- Not supported: the log of a TDE database, In-Memory OLTP tables, a bulk load in the `BULK_LOGGED` model before the
+  point.
+- The log says it: `Backup log : applied (adbc.arpemsbackup.restore_log=true) up to the point in time ts:…`.
+
 #### Changes of a table (1.7.3+)
 
 Rather than the rows of a table, read **the changes committed in the log backups**, for an incremental load:
@@ -463,7 +533,8 @@ Limits:
 - A non-ASCII password of a PVK file depends on the code page of the server: if it is reported as wrong,
   export the key with an ASCII password.
 - Whoever has the private key can read the backups it opens, with no server involved. The index file holds
-  no key and the key is needed at every export. Pass the password through a shell variable or a secret store.
+  no key and the key is needed at every export. Pass the password as a secret reference
+  (`--sourcepassword '{secret:file:backup_cert}'`, 1.8.1+) or a shell variable.
 
 ## Oracle RMAN backup sets (`backup_rman`, 1.6.0+)
 
@@ -543,7 +614,7 @@ instance: on a backup server, from an archive, or for a database that no longer 
 - A name starting with `.` is matched only by a pattern starting with `.`. `**` does not go down into a
   directory link it finds; a link named in the entry, or `--server` itself, is followed.
 - The log gives the count: `Backup files : 42 file(s) matching 'l0/*;l1/**' in /backup/rman/orcl`.
-- `**` and subdirectories are for `backup_rman` only: `backup_mssql` reads the `--server` directory only.
+- `backup_mssql` takes the same paths and `**` since 1.7.5; before, names or patterns in the `--server` directory only.
 - Up to 1.6.7, an entry with a path separator failed (`no file matches`): names or patterns in `--server` only.
 
 ### Incremental backups (1.6.8+)

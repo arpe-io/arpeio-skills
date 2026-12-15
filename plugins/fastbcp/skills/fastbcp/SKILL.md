@@ -1,6 +1,6 @@
 ---
 name: fastbcp
-description: Build, fix, explain or run FastBCP command lines. FastBCP (by arpe.io) is a high-performance bulk export tool that reads from SQL Server, PostgreSQL, Oracle, MySQL, SAP HANA, Teradata, Netezza, IBM Db2, ClickHouse, ODBC/OLE DB sources (including arpe.io ADBC drivers) or straight from SQL Server backups (full, differential and log backups, .bak and .trn files, encrypted or TDE ones included; the table as at the end of the log, or only its changes) and Oracle RMAN backup sets (full and incremental) without restoring them, and writes CSV, TSV, Parquet, JSON, BSON, Excel or gzip files to local disk, UNC shares or cloud storage (S3, Azure Blob, ADLS Gen2, GCS, OneLake). Use when the user mentions FastBCP, or wants to bulk export / extract / unload a database table or query to files or to object storage, choose a parallel export method, or troubleshoot a FastBCP run.
+description: Build, fix, explain or run FastBCP command lines. FastBCP (by arpe.io) is a high-performance bulk export tool that reads from SQL Server, PostgreSQL, Oracle, MySQL, SAP HANA, Teradata, Netezza, IBM Db2, ClickHouse, ODBC/OLE DB sources (including arpe.io ADBC drivers) or straight from SQL Server backups (full, differential and log backups, .bak and .trn files, encrypted or TDE ones included; the table as at the end of the log, at a point in time, or only its changes) and Oracle RMAN backup sets (full and incremental) without restoring them, and writes CSV, TSV, Parquet, JSON, BSON, Excel or gzip files to local disk, UNC shares or cloud storage (S3, Azure Blob, ADLS Gen2, GCS, OneLake). Use when the user mentions FastBCP, or wants to bulk export / extract / unload a database table or query to files or to object storage, choose a parallel export method, or troubleshoot a FastBCP run.
 ---
 
 # FastBCP
@@ -11,12 +11,13 @@ query) → one output file, or one file per parallel chunk / partition.
 Goal: produce **one correct, copy-pasteable command** for the user's OS and shell, built only from
 documented parameters. Never invent hosts, credentials, table or column names, or paths: ask.
 
-Facts below reflect FastBCP **1.7.5**. Detailed references (load only what you need):
+Facts below reflect FastBCP **1.8.1**. Detailed references (load only what you need):
 
 | Need | File |
 |---|---|
 | Connection types, server formats, auth, connection strings, platform support | [references/connections.md](references/connections.md) |
 | Every CLI flag, defaults, tokens, YAML `--config` | [references/parameters.md](references/parameters.md) |
+| Passwords as `{secret:...}` references (1.8.1+): Windows Credential Manager, KeePass, systemd, Docker / Kubernetes secrets, env vars | [references/secrets.md](references/secrets.md) |
 | Parallel methods, distribute key, degree, merge | [references/parallelism.md](references/parallelism.md) |
 | Formats, CSV/Parquet options, cloud targets and credentials | [references/outputs.md](references/outputs.md) |
 | Install, license, Docker, env vars, logging | [references/environment.md](references/environment.md) |
@@ -31,8 +32,13 @@ https://fastbcp-docs.arpe.io/latest/llms-full.txt (whole documentation in one fi
 When you can run commands, run `./FastBCP --version` (Windows: `.\FastBCP.exe --version`) before
 building a command; otherwise ask for the version when it matters (a rejected flag, an unexpected error).
 
-- **1.7** → use this skill as is, and recommend **1.7.5**. SQL Server log backups (`.trn` in the `backup_mssql`
-  `--database`, applied), `FASTBCP_APPLY_SOURCEDB_LOGS`, and paths and `**` in that `--database` need **1.7.5**
+- **1.8** → use this skill as is.
+- **1.7** → recommend **1.8.1**. Secret references (before, `{secret:…}` is sent as the password itself), `ASOF(…)` on a
+  SQL Server backup, the TLS profiles and GeoParquet 2.0 need **1.8.1**. Up to 1.7.5, some literals of a `--query`
+  were altered, and two `DataDriven` values could share a folder and overwrite each other
+  (parallelism.md); an unknown key of a YAML `--config` is silently ignored; `--merge true` still merges Parquet.
+  SQL Server log backups (`.trn` in the `backup_mssql` `--database`, applied),
+  `FASTBCP_APPLY_SOURCEDB_LOGS`, and paths and `**` in that `--database` need **1.7.5**
   (before, name `.bak` files of the `--server` directory only); `adbc.arpemsbackup.restore_log` needs 1.7.4; the
   changes of a table (`adbc.arpemsbackup.read_mode`) 1.7.3. Up to 1.7.3, a `backup_mssql` clustered columnstore can
   read wrong `char` / `varchar` values, and deleted rows can come back on a database with accelerated database
@@ -74,7 +80,8 @@ building a command; otherwise ask for the version when it matters (a rejected fl
    `--server "host[:port]"` (port 50000 by default), `--database` required, `--user` / `--password`.
    A SQL Server `.bak` file (1.5+): `backup_mssql`, `--server` = backup directory, `--database` = backup file, pattern or `;` list, no credentials; a full backup
    and its differential (1.6.7+): name both, or a pattern matching them; its log backups (1.7.5+): add the `.trn`
-   files, `"sales_full.bak;sales_log_*.trn"`, for the table at the end of the last one; paths and `**` (1.7.5+) as
+   files, `"sales_full.bak;sales_log_*.trn"`, for the table at the end of the last one, or at a point in time with
+   `ASOF(ts:…)` at the end of the `--query` (1.8.1+); paths and `**` (1.7.5+) as
    for `backup_rman`; for an encrypted or TDE backup
    (1.6.6+), `--sourceuser` = file of the certificate's private key, `--sourcepassword` = its password, if any.
    Oracle RMAN backup pieces
@@ -84,8 +91,9 @@ building a command; otherwise ask for the version when it matters (a rejected fl
 2. **What to export** – `--sourceschema` + `--sourcetable`, or `--query` / `--fileinput`.
    Both can be combined (needed for `{sourceschema}`/`{sourcetable}` tokens or a filtered parallel export).
 3. **Target** – `--directory` (local path, UNC, or cloud URI) + `--fileoutput`.
-   **The file extension sets the format**: `.parquet .csv .tsv .json .bson .xlsx .bin .csv.gz .tsv.gz .json.gz`.
-4. **Format options** – only those relevant to the format (CSV: delimiter, quotes, date format…; Parquet:
+   **The file extension sets the format**: `.parquet .csv .tsv .json .bson .xlsx .binary .csv.gz .tsv.gz .json.gz`.
+4. **Format options** – only those relevant to the format (CSV: always set `--delimiter` and
+   `--decimalseparator`, their defaults are `|` and `,`; quotes, date format…; Parquet:
    compression). See outputs.md.
 5. **Parallelism** – only for large tables. Pick the method with the table below.
 6. **Ops** – `--runid`, `--loglevel`, `--nobanner` for scripts, and the license: a license file is
@@ -128,10 +136,14 @@ capped at core count; `-N` = cores/N) and decide on `--merge` (see parallelism.m
 - **ADBC connectors** (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata`, `adbc_db2`, `backup_mssql`, `backup_rman`) write **Parquet only**
   and run on Windows/Linux **x64 only**. If the user wants CSV with ADBC, explain and propose the
   non-ADBC connector.
-- **Merge** (`--merge true`) works for CSV and Parquet only and **not for cloud destinations**.
+- **Merge** (`--merge true`) works for CSV, TSV, BSON and binary only, not gzip, and **not for cloud destinations**.
+  Since 1.8.1 it is **refused for Parquet, JSON and XLSX** (exit code 1), whatever the method: a parallel export
+  writes one file per chunk, read as one dataset. A single Parquet file needs `--parallelmethod None`.
   Its default is `false` since 0.32. For cloud targets, omit it or set `--merge false`.
+- `--port` does not exist: give the port in `--server "host:port"` (SQL Server: `host,port`; ClickHouse: connections.md).
+  `--quotes` takes a value: `--quotes true`.
 - `--fileinput` SQL files must contain one query **without a trailing `;`**.
-- `DBPartition` needs `--sourceschema` + `--sourcetable`, no key column; it falls back to `None`
+- `DBPartition` needs `--sourceschema` + `--sourcetable`, no key column and no `--query` / `--fileinput`; it falls back to `None`
   with a warning when the table is not partitioned (Db2: not range partitioned, or Db2 for i).
 - `Physical` (and the deprecated `Physloc`, `Rowid`, `Ctid`) needs `--sourceschema` + `--sourcetable`
   and no key column; a `--query` may only add a simple `WHERE`. It fails on `odbc`, `oledb`, `mysql`,
@@ -139,7 +151,8 @@ capped at core count; `-N` = cores/N) and decide on `--merge` (see parallelism.m
 - `adbc_teradata` and `adbc_db2` refuse `--trusted`: use `--user`/`--password` (or a connection string).
   `adbc_db2` targets Db2 for LUW; Db2 for i works for queries; Db2 for z/OS is not supported (use `odbc`).
 - `backup_mssql`: no database credentials; a striped backup needs every stripe (pattern or `;` list);
-  `--query` only as `SELECT * | columns FROM [schema.]table`, no `WHERE`. A TDE or encrypted backup needs
+  `--query` only as `SELECT * | columns FROM [schema.]table`, no `WHERE`, with an optional final `ASOF(…)`
+  (1.8.1+). A TDE or encrypted backup needs
   the private key of the certificate (1.6.6+): never guess the key file or its password, ask.
 - `backup_mssql` (1.6.7+) reads the **latest version** the files hold, the whole table; with log backups (1.7.5+),
   as it is at the end of the last one. A pattern such as `"*"` also applies the `.trn` files it matches: write
@@ -155,22 +168,28 @@ capped at core count; `-N` = cores/N) and decide on `--merge` (see parallelism.m
   (older rows). Up to 1.6.7, level 1 sets are refused (level 0 is read);
   `--query` only as `SELECT * | columns FROM [[container.]owner.]table`, no `WHERE`; encrypted sets
   are refused.
+- `backup_mssql`, the table **at a point in time** (1.8.1+): end the `--query` with
+  `ASOF(ts:2026-12-07T10:15:00)` (local time of the database server) or `ASOF(lsn:…)`, and give the full backup and
+  every log backup up to that point. Ask for the exact time; never guess it. See connections.md, "Point in time".
 - Methods `Random`, `DataDriven`, `RangeId`, `Ntile`, `Timepartition` require `--distributekeycolumn`.
   Ask for the column if unknown, never guess one.
 - Parallel methods: the docs say `--sourceschema`/`--sourcetable` are mandatory. Set them whenever the
-  table is known, even if a `--query` is also given.
+  table is known, even if a `--query` is also given (`DBPartition` refuses a query).
 - Quote every value containing spaces, backslashes, `$`, `&`, `|` or other shell characters.
   In PowerShell, escape a literal `$` with a backtick (e.g. `` "`$partition.PF(col)" ``).
 
 ## Secrets
 
 - Never write a real password or license content into a command you show. Prefer `--trusted`
-  (integrated auth); otherwise reference a shell variable the user sets beforehand, e.g.
-  `--password "$FASTBCP_PASSWORD"` (bash) or `--password $env:FASTBCP_PASSWORD` (PowerShell).
-  FastBCP does not read such variables by itself; the shell expands them.
+  (integrated auth); otherwise, since 1.8.1, a **secret reference** in single quotes, which FastBCP reads itself:
+  `--password '{secret:wincred:DWH_PROD_reader}'` (Windows Credential Manager), `'{secret:keepass:…}'`,
+  `'{secret:file:…}'` (systemd, Docker, Kubernetes) or `'{secret:env:FASTBCP_PASSWORD}'`. Also as the value of a key in
+  `--sourceconnectstring`. Ask which store the user has. See secrets.md.
+- Up to 1.7, reference a shell variable the user sets beforehand, `--password "$FASTBCP_PASSWORD"` (bash) or
+  `--password $env:FASTBCP_PASSWORD` (PowerShell): the shell expands it, so the password shows in the process list.
 - Cloud credentials come from `--cloudprofile` or the provider's standard env vars / managed identity,
-  never from the command line. See outputs.md.
-- FastBCP masks passwords in its own logs, but not in shell history.
+  never from the command line, and not from secret references. See outputs.md.
+- FastBCP masks passwords in its own logs (inside a `uri=`, since 1.8.1 only), but not in shell history.
 
 ## Shell conventions
 
@@ -210,5 +229,6 @@ SQL Server table to Parquet on Linux, integrated auth, parallel without a key co
   parameter errors and exited with code 1; use `'-?'` there.
 - Add `--loglevel Debug` to diagnose a failing run; reuse the scheduler's run id in `--runid`.
 - For a quick test on a large table, export a filtered `--query` first (e.g. a `WHERE` on a date).
-- Exit code: treat any non-zero exit code as a failure and read the log. The documented ones (1.5+) are
-  99 (no or invalid license, or missing ADBC block) and 100 (license expired past its grace period).
+- Exit code: treat any non-zero exit code as a failure and read the log. 1: a refused combination of parameters, an
+  invalid `FASTBCP_*` variable or a secret that cannot be read; 2: an unknown flag or value, an invalid `--config`, or
+  a failed run; since 1.5, 99 (no or invalid license, or missing ADBC block) and 100 (license expired past its grace period).

@@ -3,12 +3,13 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel Debug` and a recognisable `--runid`.
-2. Check `--version` against the features used. `adbc_db2` and case-insensitive values need 1.7; `backup_mssql` needs 1.5, differential backups 1.6.7, log backups (`.trn`) and paths in its `--database` 1.7.5, `adbc.arpemsbackup.restore_log` 1.7.4 and `adbc.arpemsbackup.read_mode` 1.7.3; `Physical`, `adbc_teradata`
+2. Check `--version` against the features used. `{secret:…}` references, `ASOF(…)`, `FASTBCP_SOURCE_STRICT_SECURITY` and `FASTBCP_GEOPARQUET_VERSION` need 1.8.1; `adbc_db2` and case-insensitive values need 1.7; `backup_mssql` needs 1.5, differential backups 1.6.7, log backups (`.trn`) and paths in its `--database` 1.7.5, `adbc.arpemsbackup.restore_log` 1.7.4 and `adbc.arpemsbackup.read_mode` 1.7.3; `Physical`, `adbc_teradata`
    and `FASTBCP_TTU_PATH` need 1.4; `DBPartition`, `adbc_oracle`, `adbc_netezza`, `FASTBCP_DBPARTITION_TARGET_MODE` and
    `AZURE_STORAGE_SAS_URL` need 1.3.
 3. Test the connection with a tiny query, e.g. `--query "SELECT 1 AS x"` with method `None`.
-4. Treat any non-zero exit code as a failure. The docs only document the license codes (1.5+):
-   **99** (no license, invalid signature, missing ADBC block) and **100** (expired past grace period).
+4. Treat any non-zero exit code as a failure: **1** (refused parameters, invalid `FASTBCP_*` variable, secret not
+   read), **2** (unknown flag or value, invalid `--config`, failed run), **99** (no license, invalid signature,
+   missing ADBC block) and **100** (expired past grace period).
 
 ## Common mistakes
 
@@ -18,7 +19,22 @@
 | `adbc_*`, Teradata, Netezza or HANA fail on Linux ARM64 | Not supported on ARM64. Use an x64 host |
 | `oledb` on Linux | OLE DB is Windows only. Use `odbc` |
 | `--merge true` with an `s3://`, `gs://`, `abs://`, `abfss://` or `onelake://` target | Merge is not available for cloud targets. Use `--merge false` |
-| Merge with JSON / XLSX / BSON | Merge only works for CSV and Parquet |
+| `--merge true is not supported for .parquet output …` (also `.json`, `.xlsx`; 1.8.1+) | Remove `--merge true` (or `merge: true` in the YAML file): one file per chunk, read as one dataset (the folder, or `orders_*.parquet`). For one single file, `--parallelmethod None`. Point the next step of the pipeline to the chunks |
+| `--merge true is not supported with gzip compression` | Use `--merge false`, or an uncompressed `.csv` |
+| `Unknown argument found: port` | `--port` does not exist, although doc examples use it. `--server "host:port"` (SQL Server: `host,port`; ClickHouse: connections.md) |
+| `Value argument t(quotes) must be followed by a value` | `--quotes true` |
+| CSV with `\|` between fields and decimal commas | The program's defaults. Set `--delimiter` and `--decimalseparator` |
+| `Value yes/no is not allowed for argument b(boolformat)`, `Value Lzo is not allowed …` | Listed in some docs, refused by the program: `true/false`, `t/f`, `1/0`; `Zstd`, `Snappy`, `Gzip`, `Brotli`, `Lz4`, `Lz4Raw`, `None` |
+| `unknown key '…' at top level; did you mean '…'?` (1.8.1+) | The YAML `--config` holds an unknown or misplaced key, silently ignored before. Use the key suggested (list in parameters.md), and check what it changes, as it now applies |
+| Login fails with `{secret:…}` as the password (1.7 and older) | No secret references before 1.8.1: the text itself is sent as the password. Upgrade, or use a shell variable |
+| A run stops, naming a `{secret:…}` reference (1.8.1+) | The secret was not read; nothing was connected. `wincred`: the credential must exist for the Windows account that runs the job. `env`: exported. `file`: name and directory. `keepass`: path of the entry, key. See secrets.md |
+| `--password is not used with --sourceconnectstring: the secret would not be read …` (1.8.1+) | Put the reference in the connection string: `Password={secret:…}` |
+| PowerShell: the password reference is not recognised | Single quotes: `'{secret:wincred:NAME}'`. Unquoted, `{…}` is a script block |
+| `DataDriven : … folder name collision(s) …, each value would overwrite the other` (1.8.1+) | Two values give the same folder (on Windows and macOS, also when only the case differs). Make them distinct in `--datadrivenquery`. Up to 1.7.5 one silently overwrote the other |
+| `DataDriven` folders named with `%2F`, `%3A`, … (1.8.1+) | Expected: percent-encoded as Spark and Hive do, and decoded by the engines that read the partitions (parallelism.md, "DataDriven output layout") |
+| `DataDriven` slow with many small values | Use `--paralleldegree 1` (measured: parallelism.md, "Pitfalls") |
+| An export fails or returns other rows with `N'O''Brien'`, `0x4F00` or a backslash in the `--query` (1.7.5 and older) | The literal was altered when FastBCP read the query. Fixed in 1.8.1: upgrade and check those exports |
+| `DBPartition Method reads the partitions of a table ==> --query and --fileinput cannot be used …` | Use `--sourceschema` and `--sourcetable` only, or another method to filter |
 | Query file fails | `--fileinput` must hold exactly one query, **without a trailing `;`** |
 | Tokens `{sourceschema}`/`{sourcetable}` empty or rejected | Pass `--sourceschema` and `--sourcetable`, even with `--query` |
 | `-d` used for the database | `-d` is the CSV delimiter. Database is `--database` (`-I`) |
@@ -31,7 +47,8 @@
 | Unexpected cloud storage cost | Interrupted multipart uploads. Add a lifecycle rule that deletes incomplete multipart uploads |
 | High memory with Parquet | Lower `FASTBCP_RGSIZE` and/or `--paralleldegree` |
 | ADLS / OneLake upload errors or slowness | Try `FASTBCP_CLOUD_ISBUFFERED=True` (+ `FASTBCP_TMPPATH` on a large disk) |
-| Run fails although the export is fine | A database log sink in `FastBCP_settings.json` is unreachable. Fix it or remove that sink |
+| Run fails although the export is fine | A database log sink in `FastBCP_Settings.json` is unreachable. Fix it or remove that sink |
+| The settings file is ignored on Linux | The name is `FastBCP_Settings.json`, with a capital `S`. Rename it, or give `--settingsfile` |
 | `adbc_pgsql` fails on NUMERIC `NaN` (1.3) | Add `adbc.arpepgsql.numeric_special=null` to `--sourceconnectstring` |
 | NPS 7.x refuses the TLS connection with `adbc_netezza` | Add `tls_min_version=1.0` to the connection string |
 | `adbc_mssql` fails on `SQL_VARIANT` (before 1.4) | Upgrade to 1.4 (ArpeMSSQL 0.7.6 reads it), use `mssql`, or cast the column in a `--query` |
@@ -67,7 +84,7 @@
 | `<method> method is not available with connection type backup_mssql` | Use `--parallelmethod None` or `Physical` |
 | `backup_mssql` refuses the backup | QAT_DEFLATE compression, a file with no full backup, or an incomplete stripe set (the message names the missing stripes). Before 1.6.6: a TDE database or `WITH ENCRYPTION` too. Since 1.6.7: see the rows below, and "Upgrading from 1.6.6" in connections.md |
 | An export that worked with 1.6.6 fails on a backup (1.6.7+) | A backup that could be the newest and cannot be used now fails the export. The warning after the error gives the ways out; the table is in connections.md. Fix the files first: `FASTBCP_BACKUP_RESTORE_MODE=best_effort` and `FASTBCP_BACKUP_RESTORE_POINT=full` can read older rows |
-| `… holds no full database backup for set N: this differential (finished …) needs the full backup …, which is not among the files given` (1.6.7+) | Give the full backup too, in `--database`, in the same `--server` directory |
+| `… holds no full database backup for set N: this differential (finished …) needs the full backup …, which is not among the files given` (1.6.7+) | Give the full backup too, in `--database` (up to 1.7.4, in the same `--server` directory) |
 | `…, set N: incomplete (no end of set): the backup was interrupted or the file truncated` (1.6.7+) | Copy the file again, or wait for it. A full backup alone that only lost its end: `FASTBCP_BACKUP_RESTORE_POINT=full` reads it, `best_effort` cannot as it has no other version. Check the file first |
 | `…, set N: a file, filegroup or partial backup: it does not hold the whole database` (1.6.7+) | Give a full backup. In a `WITH NOINIT` file after a full backup, `FASTBCP_BACKUP_RESTORE_POINT=full` reads as 1.6.6, `best_effort` every table from the full backup, so older rows |
 | `…: not a backup` (1.6.7+) | The pattern matches another file: narrow `--database` |
@@ -75,7 +92,7 @@
 | `… are backups of a database and of a restored copy of it …: name the files of one` (1.6.7+) | Narrow `--database` to the files of one database |
 | `no usable backup in the files given: …` (1.6.7+) | No version can be read, with any setting: give a full backup that can be used |
 | `… is a complete backup on its own, but N files were given: name one backup` (1.6.6 and older, or `FASTBCP_BACKUP_RESTORE_POINT=full`) | One backup only with these. Since 1.6.7, without that variable, several backups are read at their latest version |
-| `FASTBCP_BACKUP_RESTORE_MODE must be one of strict\|best_effort` / `FASTBCP_BACKUP_RESTORE_POINT must be one of latest\|full` (1.6.7+) | Fix the value of the variable: the run stops at startup |
+| `FASTBCP_BACKUP_RESTORE_MODE must be one of strict\|best_effort` / `FASTBCP_BACKUP_RESTORE_POINT must be one of latest\|full…` (1.6.7+; more values since 1.8.1) | Fix the value of the variable: the run stops at startup |
 | An export reads older rows than expected (1.6.7+) | `FASTBCP_BACKUP_RESTORE_MODE=best_effort` skipped a newer backup: see the standard error output, as the FastBCP logs do not list it. Or `FASTBCP_BACKUP_RESTORE_POINT=full` is set, or the differential is not in `--database`. The logs do not name the files read: name exactly the two files to be sure |
 | A `WITH NOINIT` file with differentials gives other rows after upgrading (1.6.7+) | Expected: its newest differential is now read. `FASTBCP_BACKUP_RESTORE_POINT=full` gives the last full backup, as 1.6.6 |
 | `[ArpeMSBackup] …: its data cannot be read without the private key of certificate 0x…` (1.6.6+) | Encrypted or TDE backup: give the key file with `--sourceuser`. The thumbprint is the one `sys.certificates` shows on the server |
@@ -98,6 +115,11 @@
 | `backup_mssql` export differs from the live table | Without log backups, the backup is read as its pages are: the log in the backup is not replayed, a differential taken during writes included. Since 1.7.5, add the `.trn` files to `--database` for the table at the end of the last log backup, or set `FASTBCP_APPLY_SOURCEDB_LOGS=true` for the log the `.bak` files hold. Before 1.6.7, differentials are not applied either |
 | `--database "*"` gives newer rows after upgrading to 1.7.5 | The pattern also matches the `.trn` files of the directory, which are now applied. Write `"*.bak"` to read without the log |
 | The log is applied although `FASTBCP_APPLY_SOURCEDB_LOGS=false` (1.7.5+) | `.trn` files in `--database` are applied whatever the variable says (with a warning). Leave them out, or set `adbc.arpemsbackup.restore_log=false` in `--sourceconnectstring` |
+| `ASOF takes lsn:<lsn> or ts:<YYYY-MM-DDTHH:MM:SS[.fff]>, not '…'` (1.8.1+) | Write the point in full: `ASOF(ts:2026-12-07T10:15:00)` |
+| `The query reads ASOF(…) and --sourceconnectstring sets …: give the point once` (1.8.1+) | Remove the `restore_point` option from the connection string |
+| `ASOF(…)` gives rows of another time (1.8.1+) | The time is the local time of the database server, not the client's nor UTC |
+| `ASOF(…)` fails on the log (1.8.1+) | Give every log backup from the full backup up to the point, with no gap. Refused: the log of a TDE database, In-Memory OLTP tables, a `BULK_LOGGED` bulk load before the point |
+| An `adbc_*` connection fails with `FASTBCP_SOURCE_STRICT_SECURITY` or `TLS Profile=` set (1.8.1+) | Expected when the server does not offer the profile: there is no fallback. Enable it on the server (connections.md, "TLS profiles"), or ask the user whether another profile is allowed |
 | `FASTBCP_APPLY_SOURCEDB_LOGS` stops the run at startup | Its value must be `true` or `false` (any case) |
 | An export with log backups fails, naming a transaction, a bulk load or the log of a TDE database (1.7.5+) | What the log cannot replay fails the export. A transaction still open at the end of the log: give the log backup that holds its end. A `BULK_LOGGED` bulk load, the log of a TDE database, a `CREATE` / `DROP` / `ALTER` still open: read without the log (leave the `.trn` files out). An encrypted log backup: give the key of its certificate |
 | `adbc.arpemsbackup.read_mode` refused (1.7.3+) | The table needs a primary key; an update of a table not under Change Data Capture, a LOB stored out of the row, `TRUNCATE` / `ALTER` / `SWITCH` and log backups that do not follow the backup read are refused by name. Use `--parallelmethod None`, log backups in files of their own, and no log applied (`restore_log=true`, `FASTBCP_APPLY_SOURCEDB_LOGS=true`) |
@@ -131,7 +153,11 @@ https://fastbcp-docs.arpe.io/latest/datatypes-conversion/overview
 | Short flags | Some pages use `-d` for database, `-Q` for query, `-f` for settings file | Generate long flags only |
 | `Rowid` vs `RowId` | Both spellings in examples | Use `Rowid` |
 | Flag aliases | `--method`, `--degree`, `--licence` in some examples | Use `--parallelmethod`, `--paralleldegree`, `--license` |
-| `--port` | Used in many examples, absent from the parameter page | Accepted; for PostgreSQL `host:port` in `--server` also works |
+| `--port` | Used in many examples, absent from the parameter page | Refused by the program: `host:port` in `--server` |
+| `--quotes` | Shown as a switch | Takes a value: `--quotes true` |
+| `--delimiter` and `--decimalseparator` defaults | `,` and `.` | The program uses a pipe and `,`: always set both for CSV |
+| `yes/no`, `y/n`, `Lzo`, `.bin` | Listed as allowed | Refused: see outputs.md |
+| Settings file name | `FastBCP_settings.json` or `FastBCP_Settings.json` | `FastBCP_Settings.json`, the name the program looks for |
 | Connection types `nzoledb`, `nzcopy` | In examples / release notes, not in the connection type table | Use only if the user asks for them; mention they are not in the main table |
 | `hanaexport` | Shown in older docs' examples; the 1.7 release notes say it was refused by `--connectiontype` for a long time, and remove it | Never generate it: use `hana` |
 | Line continuation | A few Linux snippets mix `` ` `` and `\` | bash: `\`; PowerShell: `` ` `` |
@@ -179,6 +205,13 @@ https://fastbcp-docs.arpe.io/latest/datatypes-conversion/overview
 - **1.6.5**: `backup_mssql` writes the same Parquet as `adbc_mssql` (`geography`, `geometry`, `vector`,
   `time(7)`, `sql_variant` change: check the pipelines reading them); far less memory on wide clustered
   columnstore tables; `json` and `vector(n, float16)` refused; `FASTBCP_UID_STRING_CASING` applies.
+- **1.8.1** (no 1.7.6 or 1.8.0 release): passwords as `{secret:…}` references; `ASOF(…)`, a table of a SQL Server backup
+  at a point in time; TLS profiles of the `adbc_*` types (`FASTBCP_SOURCE_STRICT_SECURITY`); GeoParquet 2.0 as an option.
+  **Breaking: `--merge true` refused for Parquet, JSON and XLSX; an unknown key of a YAML `--config` stops the run;
+  `DataDriven` folder names percent-encoded.** Fixed: **literals of a `--query` altered (`N'O''Brien'`, `0x4F00`,
+  backslashes), and `DataDriven` values sharing a folder overwriting each other**: check those exports. Passwords in
+  a `uri=` masked in the logs. Drivers: ArpeMSSQL 0.8.10, ArpePGSQL 0.6.0, ArpeOracle 0.5.4, ArpeNetezza 0.4.0,
+  ArpeTeradata 0.4.4, ArpeDb2 0.4.9, ArpeMSBackup 0.10.1, ArpeOraBackup 0.4.1.
 - **1.7.5**: `backup_mssql` applies the log backups (`.trn`) named in `--database`: the table as it is at the end of the
   last one (**`--database "*"` now also applies the `.trn` files it matches**: `"*.bak"` reads without the log);
   `FASTBCP_APPLY_SOURCEDB_LOGS` applies the log the `.bak` files hold; its `--database` takes paths and `**` as
