@@ -23,7 +23,7 @@ native. The Parquet files of the first four differ:
 
 Oracle stays native by default because the publish targets declare a `NUMBER` without precision as
 `decimal(38,18)` while ADBC writes it as text; for Snowflake, ADBC is the recommended path
-(publishing.md). Since FastBCP 1.6.8 (bundled 0.6.5 to 0.6.11; 1.7.1 since 0.6.12), MySQL and MariaDB
+(publishing.md). Since FastBCP 1.6.8 (bundled since 0.6.5), MySQL and MariaDB
 `BIGINT UNSIGNED` and `BIT` columns are unsigned 64-bit integers in Parquet instead of text.
 
 Db2 (ADBC only): `BOOLEAN` → 16-bit integer 0/1, `DECFLOAT` → double (digits beyond double precision
@@ -78,7 +78,17 @@ the source: total processes ≈ `n_jobs × fastbcp_p`.
 
 `Timepartition` writes Hive-style folders: `year=2008/month=01/<table>.parquet`; rows whose date is
 NULL go to a `<col>=NULL/` folder. `DataDriven` also writes one folder per value
-(`<table>/region=EU/<table>.parquet`). Both fail in 0.6.11 to 0.6.14 (fixed in 0.6.15).
+(`<table>/region=EU/<table>.parquet`). Both fail in 0.6.11 to 0.6.14 (fixed in 0.6.15). Since 0.7.1
+(FastBCP 1.8.1) a `DataDriven` value with a character such as `/` or `:` gets a percent-encoded folder
+name, and values that would share a folder are refused instead of overwriting each other: a reader that
+relies on the old folder name must be updated.
+
+## Parquet row groups
+
+`--parquet_row_group_size 1000000` (0.7.0+) sets the rows per row group, for every table and every run
+of the sync. Larger groups compress better and need more memory during the export; smaller ones let
+engines skip more data. Without the option, a `FASTBCP_RGSIZE` set in the environment applies, else the
+FastBCP default; with both, the option wins. The run log says which is used (`Parquet row groups: …`).
 
 ## Per-table override: `--fastbcp_table_config`
 

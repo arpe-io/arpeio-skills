@@ -1,4 +1,4 @@
-# LakeXpress – Examples (0.6.16)
+# LakeXpress – Examples (0.7.1)
 
 Entry names (`lxdb_postgres`, `source_postgres`, `source_mssql`, `source_oracle`, `s3_01`, `gcs_01`,
 `azure_01`, `onelake_01`, `snowflake_prod`, …) are keys of `credentials.json` (credentials.md). Linux
@@ -273,7 +273,8 @@ key-based method is set:
   --publish_target snowflake_prod \
   --publish_method internal \
   --sync_id sales-incremental \
-  --n_jobs 4
+  --n_jobs 4 \
+  --publish_n_jobs 2
 
 # every run (cron): first run = full baseline, then only new rows
 ./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id sales-incremental
@@ -281,7 +282,32 @@ key-based method is set:
 
 `sales.orders` must have a primary key. `sales.order_items` (`append`): the first run replaces the
 table, each later run adds its rows. Other tables of `sales` are fully exported each run. Use
-LakeXpress 0.6.10 or later for incremental tables published to Snowflake or DuckLake (troubleshooting.md).
+LakeXpress 0.6.10 or later for incremental tables published to Snowflake or DuckLake, 0.7.0 or later for
+Redshift, Databricks and Fabric Warehouse (troubleshooting.md). `--publish_n_jobs` (0.7.0+) sets how many
+tables Snowflake loads at once while the exports go on.
+
+## Oracle table without a date column: `ORA_ROWSCN`
+
+```sql
+GRANT SELECT ON SYS.V_$DATABASE TO <source user>;
+```
+
+```bash
+./LakeXpress config create \
+  --auth_file credentials.json \
+  --lxdb_auth_id lxdb_postgres \
+  --source_db_auth_id source_oracle_adbc \
+  --source_schema_name SALES \
+  --include ORDERS \
+  --target_storage_id s3_01 \
+  --incremental_table "SALES.ORDERS:ORA_ROWSCN:bigint!upsert" \
+  --publish_target snowflake_prod \
+  --publish_method internal \
+  --sync_id orders-scn
+```
+
+`SALES.ORDERS` needs a primary key; `!append` would load unchanged rows of the same block twice
+(incremental.md).
 
 ## Export now, publish later; resume; clean up
 
@@ -290,11 +316,17 @@ LakeXpress 0.6.10 or later for incremental tables published to Snowflake or Duck
 ./LakeXpress 'sync[export]' --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
 ./LakeXpress 'sync[publish]' --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
 
-# after exit 40 or 47: retry the failed tables of the latest incomplete run (then publishes)
+# after exit 46: publish again, before the next sync
+./LakeXpress 'sync[publish]' --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
+
+# after exit 40 or 47: retry the failed tables of the latest incomplete run (then publishes them)
 ./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID> --resume
 ./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID> --resume --run_id <RUN_ID>
 
-# a run left "running" after a crash
+# a run left "running" after a crash, once its process is gone: finish it (0.7.0+)
+./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID> --resume --force
+
+# or remove it: it cannot be resumed any more, the next sync exports everything again
 ./LakeXpress cleanup --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID> --status running --dry-run
 ./LakeXpress cleanup --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID> --status running
 

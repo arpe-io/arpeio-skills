@@ -104,7 +104,7 @@ and to confirm against the official docs when the installed product is newer.
 | `fastbcp` | FastBCP 1.7.5 |
 | `fasttransfer` | FastTransfer 1.2.0 |
 | `migratorxpress` | MigratorXpress 0.8.0 |
-| `lakexpress` | LakeXpress 0.6.16 |
+| `lakexpress` | LakeXpress 0.7.1 |
 | `arpeio-adbc-drivers` | ArpeMSSQL 0.8.0, ArpePGSQL 0.5.2, ArpeOracle 0.4.5, ArpeNetezza 0.3.9, ArpeTeradata 0.3.6, ArpeDb2 0.4.0 |
 
 ## Platform support

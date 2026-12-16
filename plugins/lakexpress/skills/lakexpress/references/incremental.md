@@ -3,6 +3,8 @@
 A table listed with `--incremental_table` exports only the rows past its **watermark**; every other table
 of the configuration is fully exported on each sync. Watermarks live in the LakeXpress DB.
 
+One watermark per tag instead of one per table (SQL Server, 0.7.1+): partition-sync.md.
+
 ## Spec
 
 ```text
@@ -44,6 +46,7 @@ bound `d_new`, read from the source at the start of the run:
 | Any type, no safety lag | `MAX(column)` |
 | `date`, `datetime` with `--incremental_safety_lag` | `min(MAX(column), now − lag)` |
 | Empty table, `date` / `datetime` | `now − lag` |
+| Oracle `ORA_ROWSCN` (`int`, `bigint`, `auto`), 0.7.1+ | the current SCN of the database, also for an empty table (see below) |
 | Empty table, `int` / `bigint` / `auto` | none: the table is skipped for the run (watermark unchanged) and exported once it has rows. The run is not failed by it (exit 0 if the rest succeeds) and the other tables are exported and published; the target table is created by the first run that has rows |
 
 - `now` is the **source's** clock (`CURRENT_TIMESTAMP`), since the column holds its values; UTC with a
@@ -74,21 +77,44 @@ bound `d_new`, read from the source at the start of the run:
   (`d_new must be set before getting folder name`): the tables after it in the same schema were not
   exported and the run still exited 0.
 
+## Oracle `ORA_ROWSCN`
+
+`ORA_ROWSCN`, the SCN of the last change, serves a table without a usable date or key column:
+
+```bash
+--incremental_table "SALES.ORDERS:ORA_ROWSCN:bigint!upsert"
+```
+
+- Since 0.7.1 the upper bound is the current SCN, read once per run for all such tables: no row is
+  skipped, no safety lag is needed, and the watermark moves on every run, even when no row changed.
+- The source user needs `GRANT SELECT ON SYS.V_$DATABASE` (or `SELECT_CATALOG_ROLE`), or `EXECUTE` on
+  `SYS.DBMS_FLASHBACK`. Without either, the run logs one WARNING naming the grants and uses
+  `MAX(ORA_ROWSCN)`, which reads the whole table once more on every run (the only way before 0.7.1).
+- Use `!upsert` or `!delete_insert`: unless the table was created with `ROWDEPENDENCIES`, Oracle keeps
+  one SCN per data block, so one updated row exports its whole block again. With `append` the other
+  rows of the block are loaded twice.
+
 ## When the watermark moves
 
 | Configuration | The watermark of a table moves… |
 |---|---|
 | No publish target | when the table is exported |
-| With a publish target | when the table is **published** |
+| With a publish target | when the table is **published**: on Snowflake `sync`, during the run, right after each table (0.7.0+); otherwise at the end of the publish step |
 
 - With a publish target, a run that was exported but not delivered (publish error, publish skipped
   after an export error, interrupted run) leaves the watermark where it was: the next run reads the
   same rows again from the source. Nothing is lost and no reset is needed.
-- After a publish with failed tables, on Snowflake and DuckLake (0.6.10+) the tables that were
-  published move their watermark and only the failed ones are read again, provided
+- After exit 40, the tables that were exported are published and move their watermark; the failed ones
+  keep theirs (0.7.0+; before, `sync` published an older run and no table of this one moved).
+- After a publish with failed tables, the published tables move their watermark and only the failed ones
+  are read again: always with `sync` on Snowflake (0.7.0+); on DuckLake (0.6.10+), Redshift, Databricks
+  and Fabric Warehouse (0.7.0+), and with `'sync[publish]'` on Snowflake, provided
   `--publish_table_pattern` is `{table}`. On the other targets, or with another table pattern, no
-  watermark moves and every incremental table of the run is read again: with `append`, rows of the
-  tables that were published can then be loaded twice (`upsert` and `delete_insert` are not affected).
+  watermark moves and the next `sync` reads every incremental table of the run again: with `append`,
+  rows already published can then be loaded twice (`upsert` and `delete_insert` are not affected). To
+  avoid it, before the next `sync` run `'sync[publish]'` after exit 46, or `sync --resume` after exit 47
+  (the run is then `failed`, and `'sync[publish]'` alone would take an older one). Both leave out the
+  increments already delivered (0.7.0+), and the watermarks move once nothing fails.
 - A resumed run (`--resume`) moves the watermarks like a normal run and exports into its run folder
   (0.6.10+; before, the resumed table was exported in full and, without a publish target, its rows
   were exported again by the next sync).
@@ -96,9 +122,10 @@ bound `d_new`, read from the source at the start of the run:
   point, so two exports without a publish in between write folders that overlap
   (`incremental_from_<d_old>_to_<d_new>` with the same `<d_old>` and a larger `<d_new>`). Publish the
   latest completed run, which `'sync[publish]'` does by default: it holds every row since the last
-  publish. The folders of the runs that were not published stay in storage and are not used.
-- A watermark that does not advance: no new rows (`SELECT MAX(column)`), or the table was not
-  published (check the publish step and its failed tables).
+  publish. The folders of the runs that were not published stay in storage and are not used, except by
+  a Redshift `external` table, which reads them too (publishing.md).
+- A watermark that does not advance: no new rows (`SELECT MAX(column)`; except `ORA_ROWSCN`), or the
+  table was not published (check the publish step and its failed tables).
 - Before 0.6.8 the watermark moved at export: the rows of a run that was never published (publish
   error, two exports before one publish, crash) were lost until a new baseline.
 
@@ -110,12 +137,16 @@ bound `d_new`, read from the source at the start of the run:
 | `upsert` | `MERGE`: updates matching rows, inserts the others (MotherDuck, DuckLake: delete by key + insert) | required |
 | `delete_insert` | deletes target rows whose key is in the batch, inserts the batch | required |
 
-- `append`: the baseline run replaces the target table; each later run adds its rows to it. On
-  Snowflake (0.6.8+) this holds for both publish methods: `internal` loads the run into the existing
-  table, `external` registers the files of each published run in the external table; on DuckLake
-  (0.6.10+) the files of each increment are registered next to the earlier ones. Publishing the same
-  run twice adds nothing. Before 0.6.8 a Snowflake `append` table held only the last run, before 0.6.10
-  a DuckLake one too.
+- `append`: what the target table holds depends on the target:
+
+| Target and method | `append` table |
+|---|---|
+| Snowflake `internal` / `external` (0.6.8+), DuckLake (0.6.10+) | baseline replaces the table, each later run adds its rows |
+| Redshift `internal` / `external`, Databricks `internal`, Fabric Warehouse (0.7.0+; before, last run only, or exit 46 for Redshift `external`) | same. Redshift `external` reads every run folder of the table: see publishing.md before a watermark reset |
+| BigQuery `internal` | each run adds its rows, a new baseline too: drop the table before one |
+| Databricks `external` (warning in the log), BigQuery `external`, MotherDuck, Glue, Fabric Lakehouse `internal` | the **last run only**: use `internal` (Databricks, BigQuery) or `!upsert` where supported |
+
+- An increment that an earlier publish of the same run delivered is not published again (0.7.0+).
 - `upsert` / `delete_insert`: the key is the primary key found on the source table at schema
   discovery. Before 0.6.8 the publish stopped with exit 46 (`requires primary key columns`) even when
   the table had one.
@@ -135,6 +166,10 @@ effect: each run writes the new rows' files.
 ## Locks
 
 Incremental syncs lock their tables in the LakeXpress DB so that two runs don't move the same watermark.
+After a crash, first finish the run with `sync --resume --force` (0.7.0+): it releases the locks of the
+tables it exports again and, since 0.7.1, of those already exported, whose watermark it moves. In 0.7.0, check
+`lxdb locks` after it: such a table can stay locked with its old watermark; once released, the next run exports
+those rows again.
 A crashed or killed sync leaves locks that block the next runs: a table whose lock is held is a failed
 table of the run (exit 40 / 41, the error names the lock; 0.6.10+; before, the table was silently
 exported in full as a non-incremental table). Release it:
@@ -162,7 +197,15 @@ WHERE t.sync_id = 'YOUR_SYNC_ID';
 
 No `--reset-watermarks` flag. To reload everything: `config delete --confirm` and recreate the
 configuration (new watermarks). For one table (manual): delete its row from `incremental_watermarks`; the
-next sync exports it as a new baseline.
+next sync exports it as a new baseline. Before that, delete the old run folders of a Redshift `external`
+table, and drop a BigQuery `internal` `append` table.
+
+After upgrading to 0.7.0+, reset these tables once, since they miss rows: incremental tables on Redshift
+`internal` (`append`), Databricks `internal` and Fabric Warehouse, which held their last run only; and
+Snowflake `upsert` / `delete_insert` tables when the sync has publish patterns, since they are now created
+under the pattern names (drop the old ones, named after the source). For a Redshift `external` table,
+whose increments could not be published before (exit 46) and can overlap in S3, delete the old run folders
+and reset it too.
 
 Run folders are inside the table folder since 0.6.10 (`<schema>/<table>/<run folder>/`, export.md).
 Files exported before stay where they were. A Snowflake `external` `append` table created by 0.6.8 or
