@@ -1,7 +1,7 @@
 # FastBCP – Examples
 
-These are taken from the official docs (FastBCP 1.5). Credentials such as `FastUser` / `FastPassword`
-are doc placeholders. In real commands use `--trusted` or shell variables (see SKILL.md, "Secrets").
+These are adapted from the official docs. Credentials such as `FastUser` / `FastPassword` are doc placeholders. In real
+commands use `--trusted` or a secret reference (1.8.1+, [secrets.md](secrets.md)); up to 1.7, shell variables.
 
 ## SQL Server → CSV, integrated auth, filtered query (Linux)
 
@@ -15,7 +15,7 @@ are doc placeholders. In real commands use `--trusted` or shell variables (see S
   --directory "/exports/sales" \
   --fileoutput "orders_{startdate}.csv" \
   --delimiter "," \
-  --quotes \
+  --quotes true \
   --dateformat "yyyy-MM-dd HH:mm:ss" \
   --decimalseparator "." \
   --boolformat "1/0" \
@@ -36,7 +36,7 @@ are doc placeholders. In real commands use `--trusted` or shell variables (see S
   --parallelmethod Ntile `
   --distributekeycolumn "o_orderkey" `
   --paralleldegree 7 `
-  --settingsfile "D:\logs\config\FastBCP_settings.json"
+  --settingsfile "D:\logs\config\FastBCP_Settings.json"
 ```
 
 ## SQL Server → CSV, Timepartition by year/month (Linux)
@@ -131,8 +131,7 @@ export AZURE_CLIENT_SECRET="Your_AZClient_Secret"
 ```powershell
 .\FastBCP.exe `
   --connectiontype "mysql" `
-  --server "localhost" `
-  --port "3306" `
+  --server "localhost:3306" `
   --database "test" `
   --user "root" `
   --password "password" `
@@ -335,6 +334,22 @@ The table comes out as it is at the end of the last log backup, in any order of 
 log backups follow the full backup. To read the log the `.bak` file holds without `.trn` files, set
 `FASTBCP_APPLY_SOURCEDB_LOGS=true` (bash `export FASTBCP_APPLY_SOURCEDB_LOGS=true`, PowerShell
 `$env:FASTBCP_APPLY_SOURCEDB_LOGS = "true"`) before the run.
+
+## Table at a point in time from backups → Parquet (1.8.1+)
+
+```powershell
+.\FastBCP.exe `
+  --connectiontype "backup_mssql" `
+  --server "D:\Backups\MSSQL" `
+  --database "sales_full.bak;sales_log_*.trn" `
+  --query "SELECT * FROM dbo.orders ASOF(ts:2026-12-07T10:15:00)" `
+  --directory "D:\export\orders_1015" `
+  --fileoutput "orders.parquet" `
+  --parallelmethod "Physical" `
+  --paralleldegree 8
+```
+
+The `orders` table as it was at 10:15, local time of the database server. Rules: connections.md, "Point in time".
 
 ## Changes of a table from log backups → Parquet, incremental load (Linux, 1.7.3+)
 

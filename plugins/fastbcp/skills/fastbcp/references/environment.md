@@ -56,7 +56,8 @@ Image `arpeio/fastbcp`:
 
 - Tags: `latest`, or `vX.Y.Z` (pin a version in production).
 - Base image `debian:trixie-slim`; entrypoint `/usr/local/bin/FastBCP`.
-- Volumes: `/config` (settings), `/data`, `/work`, `/logs`.
+- Volumes: `/config` (settings), `/data`, `/work`, `/logs`. Passwords (1.8.1+): mount the secret in `/run/secrets` and
+  pass `--password '{secret:file:<name>}'` ([secrets.md](secrets.md)).
 - Pass the **license content** with `--license`, not a host path (or mount the file, e.g. from a Kubernetes Secret,
   and give its path in the container).
 - Runs as user `fastbcp` (uid / gid **10001**), working directory `/work`. The entrypoint is the binary, with no
@@ -114,14 +115,17 @@ With log backups (1.7.5+), add them to `--database`: `"sales_full.bak;sales_log_
 
 **Kubernetes** (docs, "Kubernetes" page): run FastBCP as a `Job` (`backoffLimit: 0`, `restartPolicy: Never`) or a
 `CronJob`. Mount the license from a Secret as a file (`--license /secrets/fastbcp/FastBCP.lic`); pass the
-database credentials as environment variables from a Secret and write them `$(DB_USER)` / `$(DB_PASSWORD)` in
-`args` (Kubernetes expands them; there is no shell); quote numbers and booleans in `args`. Cloud credentials:
+database credentials as environment variables from a Secret and write, in `args`, `$(DB_USER)` for the user (Kubernetes
+expands it; there is no shell) and, since 1.8.1, `"{secret:env:DB_PASSWORD}"` for the password, which FastBCP reads
+itself (before, `$(DB_PASSWORD)`, which shows the password in the process arguments); quote numbers and booleans in
+`args`. Cloud credentials:
 `envFrom` a Secret (`S3_ENDPOINT` for S3-compatible storage). Backup sources: the backup share as a read-only
 `PersistentVolumeClaim` (`ReadOnlyMany`), the index on its own claim, `FASTBCP_INDEX_DIR=/index`, and
-`securityContext.fsGroup: 10001` so that uid 10001 can write it. FastBCP does not read secret stores itself:
+`securityContext.fsGroup: 10001` so that uid 10001 can write it. FastBCP reads mounted files and environment variables
+(secrets.md), not Vault or a cloud secret manager:
 External Secrets Operator (fills the Kubernetes Secret, the Job is unchanged), the Secrets Store CSI Driver (a
 `csi` volume) or the Vault Agent Injector (a file in `/vault/secrets`, with `agent-pre-populate-only: "true"` so
-the Job completes; the agent writes the file name in lowercase) bring the license to the pod.
+the Job completes; the agent writes the file name in lowercase) bring the license, and the passwords, to the pod.
 
 The same image is used by the Airflow (DockerOperator) and Kestra (Docker Run) integrations. A
 PostgreSQL extension, `pg_fastbcp`, can also run FastBCP from SQL (PG 15–18).
@@ -133,13 +137,16 @@ PostgreSQL extension, `pg_fastbcp`, can also run FastBCP from SQL (PG 15–18).
 | `FASTBCP_DBPARTITION_TARGET_MODE` | `CHUNK` | `CHUNK` / `HIVE` file layout for `DBPartition` (1.3+) |
 | `FASTBCP_TTU_PATH` | not set | Linux, `adbc_teradata` legacy-port logon only (1.4+): Teradata Tools and Utilities client directory, e.g. `/opt/teradata/client/20.00`. Give the versioned client folder, not just `libcliv2.so` |
 | `FASTBCP_RGSIZE` | `max(2^18/sqrt(degree), 64000)` | Parquet row group size (rows). Lower it to reduce memory |
-| `FASTBCP_DATEFORMAT` | `yyyy-MM-dd HH:mm:sszzz` | Default date-to-string format |
+| `FASTBCP_DATEFORMAT` | `yyyy-MM-dd` | How dates are written in the queries sent to the source by `DataDriven` and `Timepartition`: `yyyy-MM-dd` or `yyyyMMdd`, nothing else. Not the format of CSV dates: that is `--dateformat` |
+| `FASTBCP_GEOPARQUET_VERSION` | `1.1` | `adbc_*` / `backup_mssql` Parquet (1.8.1+): `1.1` or `2.0` (native `GEOMETRY` / `GEOGRAPHY` types). Another value stops the run |
+| `FASTBCP_SOURCE_STRICT_SECURITY` | `default` | `adbc_*` (1.8.1+): TLS profile of the source connection, `pqc`, `cnsa2` or `cnsa1` (connections.md, "TLS profiles") |
+| `FASTBCP_SECRETS_STORE`, `FASTBCP_SECRETS_FILE_DIR`, `FASTBCP_SECRETS_KEEPASS_FILE`, `FASTBCP_SECRETS_KEEPASS_KEY`, `FASTBCP_SECRETS_KEEPASS_PASSWORD` | not set | Secret stores (1.8.1+): see [secrets.md](secrets.md) |
 | `FASTBCP_CLOUD_ISBUFFERED` | `False` | Buffer cloud uploads through a temp file (recommended for ADLS/OneLake) |
 | `FASTBCP_TMPPATH` | system temp | Temp dir for buffered uploads |
 | `FASTBCP_CLOUD_MAXUPLOADTHREAD_PER_STREAM` | 8 (method None) / 2 | Upload threads per output stream |
 | `FASTBCP_UID_STRING_CASING` | `lower` | Casing of GUID/UUID values written as strings (`lower` / `upper`) |
 | `FASTBCP_INDEX_DIR` | driver default | `backup_mssql`, `backup_rman` (1.6.6+): directory of the backup index, for an account without a usable home. Must be fully qualified: on Windows, `C:index` and `\index` stop the run at startup. Need not exist. `index_dir` in `--sourceconnectstring` wins. Default: `%LOCALAPPDATA%\ArpeMSBackup\index` and `ArpeOraBackup\index` on Windows, `$XDG_CACHE_HOME/arpemsbackup/index` or `~/.cache/arpemsbackup/index` (same with `arpeorabackup`) on Linux |
-| `FASTBCP_BACKUP_RESTORE_POINT` | `latest` | `backup_mssql` (1.6.7+) and `backup_rman` (1.6.8+). `latest`: `backup_mssql` reads the newest full backup and the newest differential taken from it; `backup_rman`, per datafile, the newest full or level 0 and the incremental backups on it. `full`: `backup_mssql`, the last full backup of one backup, differentials ignored and several backups refused, as up to 1.6.6; `backup_rman`, the most recent full or level 0 of each datafile, incrementals ignored. So possibly older rows. Another value stops the run at startup. `adbc.arpemsbackup.restore_point` / `adbc.arpeorabackup.restore_point` in `--sourceconnectstring` wins |
+| `FASTBCP_BACKUP_RESTORE_POINT` | `latest` | `backup_mssql` (1.6.7+) and `backup_rman` (1.6.8+). `latest`: `backup_mssql` reads the newest full backup and the newest differential taken from it; `backup_rman`, per datafile, the newest full or level 0 and the incremental backups on it. `full`: `backup_mssql`, the last full backup of one backup, differentials ignored and several backups refused, as up to 1.6.6; `backup_rman`, the most recent full or level 0 of each datafile, incrementals ignored. So possibly older rows. `backup_mssql` only: `ts:<time>` or `lsn:<lsn>`, the table at a point in time (1.8.1+, connections.md), `asof:<time>`, the newest backup finished at that time, `set:<uuid>`, one backup set. Another value stops the run at startup. `adbc.arpemsbackup.restore_point` / `adbc.arpeorabackup.restore_point` in `--sourceconnectstring` wins |
 | `FASTBCP_BACKUP_RESTORE_MODE` | `strict` | `backup_mssql` (1.6.7+) and `backup_rman` (1.6.8+): `strict` fails the export on a backup that could be the newest and cannot be used, naming it; `best_effort` skips it and reads the newest usable version, however old (a warning at each export; what was skipped goes to the standard error output only). Another value stops the run at startup. `adbc.arpemsbackup.restore_mode` / `adbc.arpeorabackup.restore_mode` in `--sourceconnectstring` wins |
 | `FASTBCP_APPLY_SOURCEDB_LOGS` | `false` | `backup_mssql` (1.7.5+): `true` applies the log the `.bak` files hold (written during the backup, or log backups written to the file): the table at the end of that log. `.trn` files in `--database` are applied whatever it says (`false` warns). `true` / `false` in any case; another value stops the run at startup. `adbc.arpemsbackup.restore_log` in `--sourceconnectstring` (1.7.4+) wins. Never with `adbc.arpemsbackup.read_mode` |
 | `FASTBCP_ADBC_BATCHCELLS` | `500000` | ADBC fetch batch size, in cells |
@@ -158,7 +165,8 @@ Set them with `export NAME=value` (bash) or `$env:NAME = "value"` (PowerShell) b
 ## Logging
 
 - Console logging is always on. `--loglevel Debug` gives detailed diagnostics.
-- `FastBCP_settings.json` (Serilog) adds sinks. FastBCP looks for it in the working directory, then
+- `FastBCP_Settings.json` (Serilog; capital `S`, which matters on Linux) adds sinks. FastBCP looks for it in the
+  working directory, then
   next to the executable, or at the path given by `--settingsfile`.
   - **Console**, **File** (rolling, JSON); file paths can use `{logdate}`, `{logtimestamp}`,
     `{sourcedatabase}`, `{sourceschema}`, `{sourcetable}`, `{filename}`, `{runid}`, `{traceid}`.
@@ -167,7 +175,8 @@ Set them with `export NAME=value` (bash) or `$env:NAME = "value"` (PowerShell) b
   - **OpenTelemetry**: configured in the settings file or with `OTEL_EXPORTER_OTLP_ENDPOINT`.
     Use `--traceparent` to join an upstream trace.
 - Level: `MinimumLevel` in the settings file; `--loglevel` on the command line overrides it.
-- Passwords (from `--password` or `--sourceconnectstring`) are masked in every sink.
+- Passwords (from `--password` or `--sourceconnectstring`) are masked in every sink. Up to 1.7.5, a password inside a
+  `uri=` was logged in clear: change it if those logs are shared. A secret reference is logged as its name.
 - Always set `--runid` from the scheduler (Airflow run id, SQL Agent job id…) to correlate logs.
 
 Minimal settings file (console + daily rolling JSON files):

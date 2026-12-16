@@ -10,7 +10,7 @@
 | `.json` | JSON | |
 | `.bson` | BSON | Binary JSON |
 | `.xlsx` | Excel | Large datasets may be split across several sheets |
-| `.bin` | PostgreSQL COPY binary | |
+| `.binary` | PostgreSQL COPY binary | `.bin` is refused |
 | `.csv.gz`, `.tsv.gz`, `.json.gz` | Gzip-compressed text | Streamed gzip |
 
 `--encoding` (default `UTF-8`) applies to CSV, TSV and JSON only, not Parquet.
@@ -19,12 +19,12 @@
 
 | Long | Short | Default | Notes |
 |---|---|---|---|
-| `--delimiter` | `-d` | `,` | e.g. `"\t"`, `"|"`, `";"` |
-| `--quotes` | `-t` | off | Wraps every field in `"`. Embedded `"` becomes `\"` |
+| `--delimiter` | `-d` | `\|` | Always set it: the docs give `,`, the program uses a pipe. e.g. `"\t"`, `";"` |
+| `--quotes` | `-t` | `false` | Takes a value: `--quotes true`. Wraps every field in `"`. Embedded `"` becomes `\"` |
 | `--dateformat` | `-f` | `yyyy-MM-dd HH:mm:sszzz` | .NET codes: `yyyy MM dd HH mm ss zzz` |
-| `--decimalseparator` | `-n` | `.` | |
+| `--decimalseparator` | `-n` | `,` | Always set it: the docs give `.`, the program uses a comma |
 | `--noheader` | `-h` | header written | |
-| `--boolformat` | `-b` | `True/False` | `true/false`, `t/f`, `1/0`, `yes/no`, `y/n` |
+| `--boolformat` | `-b` | `automatic` | `automatic` (`True` / `False`), `true/false`, `t/f`, `1/0`. `yes/no` and `y/n` are refused |
 
 The date format adapts to the column type:
 
@@ -32,13 +32,16 @@ The date format adapts to the column type:
 - datetime/timestamp columns come out as `yyyy-MM-dd HH:mm:ss` even if the format contains `zzz`;
 - DateTimeOffset columns keep the offset.
 
-The default changed in 1.1 (it was `yyyy-MM-dd`). It can also be set globally with `FASTBCP_DATEFORMAT`.
+The default changed in 1.1 (it was `yyyy-MM-dd`). `FASTBCP_DATEFORMAT` does not set it (environment.md).
 
 ## Parquet options
 
-- `--parquetcompression`: `Zstd` (default; usually best), `Snappy`, `Gzip`, `Lz4`, `Lzo`, `None`.
+- `--parquetcompression`: `Zstd` (default; usually best), `Snappy`, `Gzip`, `Brotli`, `Lz4`, `Lz4Raw`, `None`.
 - Row group size: env var `FASTBCP_RGSIZE` (default `max(2^18/sqrt(degree), 64000)` rows). Lower it
   to reduce memory use.
+- A parallel export writes several Parquet files; they are never merged (1.8.1+, parallelism.md, "Merge").
+- Spatial columns (`adbc_*`, `backup_mssql`): GeoParquet 1.1 by default. `FASTBCP_GEOPARQUET_VERSION=2.0` (1.8.1+)
+  writes the Parquet `GEOMETRY` / `GEOGRAPHY` types instead: check first that the reader supports them.
 
 ## Output naming
 
@@ -47,9 +50,9 @@ The default changed in 1.1 (it was `yyyy-MM-dd`). It can also be set globally wi
   `{starttime}` (HHmmss), `{starthour}` (HH), `{user}`, `{filetype}`, `{datadrivencolumn}`.
 - If you use `{sourceschema}` / `{sourcetable}`, you must pass `--sourceschema` / `--sourcetable`,
   even when exporting a `--query`.
-- `--timestamped` appends `_yyyyMMddHHmmss` to the file name. Tokens give more control.
-- Without merge, a parallel export writes one file per chunk, e.g. `orders_part_Chunk000.parquet`.
-  The exact names depend on the method.
+- `--timestamped` appends `_yyyyMMddHHmm` to the file name. Tokens give more control.
+- Without merge, a parallel export writes one file per chunk, `orders_chunk_000.parquet`, or one
+  folder per value or period (`DataDriven`, `Timepartition`, parallelism.md).
 
 ## Destinations (`--directory`)
 
@@ -80,7 +83,8 @@ then the provider's standard env vars, then managed identity / IAM role.
 
 - Uploads are multipart. Advise a bucket lifecycle rule that deletes incomplete multipart uploads,
   because a killed run leaves them behind and they are billed.
-- `--merge true` is **not available** for cloud destinations. A parallel export produces several files.
+- `--merge true` is **not available** for cloud destinations (ignored with a warning). A parallel export produces
+  several files.
 - Azure: a missing container is created. HTTP 403 usually means a firewall, RBAC or SAS permission issue.
 - `FASTBCP_CLOUD_ISBUFFERED=True` (buffered upload through a temp file in `FASTBCP_TMPPATH`) is
   recommended for ADLS Gen2 / OneLake.

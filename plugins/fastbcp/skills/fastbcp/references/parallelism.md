@@ -10,11 +10,16 @@ FastBCP splits the source into chunks and runs one query per chunk in parallel. 
 | `--parallelmethod` | `-m` | `None` | See methods below |
 | `--distributekeycolumn` | `-c` | – | Column or SQL expression (e.g. `"YEAR(o_orderdate)"`). Required by `Random`, `DataDriven`, `RangeId`, `Ntile`, `Timepartition` |
 | `--paralleldegree` | `-p` | `-2` | `N>0`: exactly N threads (capped at the core count); `0`: all cores; `-N`: cores / N |
-| `--datadrivenquery` | – | – | `DataDriven` only: query returning the list of split values |
-| `--merge` | `-M` | `false` | `true` merges the chunk files into one. CSV and Parquet only; not available for cloud targets |
+| `--datadrivenquery` | `-Q` | – | `DataDriven` only: query returning the list of split values |
+| `--merge` | `-M` | `false` | `true` merges the chunk files into one. CSV, TSV, BSON and binary only; refused for Parquet, JSON and XLSX since 1.8.1, and for gzip; not available for cloud targets |
 
 Set `--sourceschema` and `--sourcetable` with any parallel method; the docs mark them as mandatory.
-A `--query` can be added to filter rows.
+A `--query` can be added to filter rows, except with `DBPartition`.
+
+FastBCP rewrites the query to add each chunk's filter. Since 1.8.1 the literals you wrote reach the database exactly as
+written (`N'O''Brien'`, `0x4F00`, a backslash in a string). Up to 1.7.5 some were altered, with `None` too
+(`N'O''Brien'` → `N'O'Brien'`, `N'A\B'` → `N'AB'`, `0x4F00` → `X'4F00'`, MySQL `'A\\B'` → `'A\B'`): the export failed
+or **returned other rows**. Check older exports whose query holds such a literal.
 
 ## Methods
 
@@ -27,7 +32,7 @@ A `--query` can be added to filter rows.
 | `Ntile` | sortable; not necessarily unique | any | Evenly sized buckets (NTILE) on the key |
 | `Timepartition` | `"(datecol, year)"`, `"(datecol, year, month)"`, `"(datecol, year, month, day)"`, `"(datecol, year, week)"` | any | One chunk per time period, biggest periods first (1.4+); writes `year=/month=/day=` style output. Rows with a `NULL` date go to a `<col>=NULL` directory (1.4+) |
 | `Physical` (1.4+) | – | see below | Physical row location of the source engine; strategy picked from the connection type. The only parallel method for `backup_mssql` (1.5+) |
-| `DBPartition` (1.3+) | – | `mssql`, `adbc_mssql`, `pgsql`, `pgcopy`, `adbc_pgsql`, `oraodp`, `adbc_oracle`, `mysql`, `teradata`, `adbc_teradata`, `adbc_db2` (1.7+, Db2 for LUW) | One extraction per native partition/subpartition (Teradata: PPI; Db2: one range predicate per visible data partition), largest first. Falls back to `None` with a warning when the table is not partitioned, has one partition, or the source is unsupported |
+| `DBPartition` (1.3+) | – | `mssql`, `adbc_mssql`, `pgsql`, `pgcopy`, `adbc_pgsql`, `oraodp`, `adbc_oracle`, `mysql`, `teradata`, `adbc_teradata`, `adbc_db2` (1.7+, Db2 for LUW) | One extraction per native partition/subpartition (Teradata: PPI; Db2: one range predicate per visible data partition), largest first. Reads a table: `--query` and `--fileinput` are refused. Falls back to `None` with a warning when the table is not partitioned, has one partition, or the source is unsupported |
 | `Ctid`, `Physloc`, `Rowid`, `NZDataSlice` | – | – | **Deprecated in 1.4** (warning in the log, removed in 2.0). Use `Physical` |
 
 `adbc_netezza` supports `None`, `Physical` (NZDataSlice), `Ntile`, `Random`, `RangeId` and `DataDriven`.
@@ -93,7 +98,7 @@ tables with wide values (`NVARCHAR(MAX)`, `XML`, `VARBINARY`, LOBs) as one size 
 
 ### Pitfalls
 
-- `Physical` is rarely the fastest on SQL Server, and without `--merge true` it writes one file per thread.
+- `Physical` is rarely the fastest on SQL Server, and it writes one file per thread (no merge for Parquet, below).
 - `RangeId` on a multi-column clustered index whose leading column has few values (e.g.
   `(region_id, customer_id)` keyed on `customer_id`): every chunk scans the whole index. Big gaps in
   the key values give unbalanced chunks; use `Ntile` instead.
@@ -102,8 +107,33 @@ tables with wide values (`NVARCHAR(MAX)`, `XML`, `VARBINARY`, LOBs) as one size 
 - `Timepartition` periods can be very uneven, and the date column needs an index or partitioning to
   avoid repeated scans. Before 1.4 it skipped `NULL` dates and duplicated rows with week granularity.
 - `DataDriven` is unbalanced when a few values hold most rows; many values mean many queries.
+- `DataDriven` with many small values: use `--paralleldegree 1`. Measured with 1.8.1 and an ADBC SQL Server source:
+  about 50 ms per value with 2, 4 or 8 workers, 14 to 25 ms with one. More workers help with few, large values.
 - Before 1.4, a source `WHERE` containing `OR` could export extra rows with any parallel method (the
   added predicate was not parenthesized). Add parentheses yourself on older versions.
+
+### DataDriven output layout
+
+One folder per value, `<column>=<value>/`, with the output file in it (without merge):
+`TagName=Pump%2F03%3ASpeed/measures.parquet`.
+
+- Since 1.8.1 the folder name is **percent-encoded as Spark and Hive do**, the same on every OS: `/ \ : * ? " < > |`,
+  `=`, `%`, `#`, control characters, and a trailing dot or space become `%XX` (`Pump/03:Speed` →
+  `TagName=Pump%2F03%3ASpeed`, `50%` → `TagName=50%25`). Spark, Hive, DuckDB and Athena decode it when they read the
+  partition column; a script that builds the paths itself must encode the same way.
+- Since 1.8.1 two values that would share a folder **stop the run before anything is exported**:
+  `DataDriven : 1 folder name collision(s), each value would overwrite the other: …`. Distinguish them in
+  `--datadrivenquery`. Values differing only by case are refused on a local target on Windows and macOS; elsewhere
+  each has its folder (with a warning for a local target).
+- **Up to 1.7.5**, characters the OS forbids were replaced by `_` (on Linux, only `/`): different values (`A/B` and
+  `A_B`; on Windows also `A:B`, or `abc` and `ABC`) could write the same folder, one overwriting the others without an
+  error. Export again if the values hold such characters; after the upgrade, folder names holding them change.
+- Since 1.8.1 the values are escaped for each database (`O'Brien`, a backslash on MySQL and ClickHouse). Up to 1.7.5, a
+  value holding a `'` was not.
+- A value listed twice by `--datadrivenquery` is exported once, with a warning (1.8.1+).
+- Rows whose key is `NULL` are not exported: the filter of a chunk is `column = value` (on an integer key, the query of
+  that chunk is invalid). Leave the nulls out of the values (`--datadrivenquery "… WHERE col IS NOT NULL"`), and export
+  those rows apart (`--query "… WHERE col IS NULL"`, method `None`).
 
 ### DBPartition output layout (`FASTBCP_DBPARTITION_TARGET_MODE`)
 
@@ -112,8 +142,8 @@ tables with wide values (`NVARCHAR(MAX)`, `XML`, `VARBINARY`, LOBs) as one size 
   - PostgreSQL, Oracle, MySQL: `partition=<p>/[subpartition=<sp>/]orders.parquet`
   - SQL Server: `bounds=<lower>_<upper>/orders.parquet`
   - Teradata: `L1=<n>/[L2=<n>/]orders.parquet`
-- `--merge` works in both modes. HIVE output can be read as a partitioned dataset by Spark, DuckDB,
-  Trino or Athena.
+- `--merge true` works in both modes, for the formats it supports (below). HIVE output can be read as a partitioned
+  dataset by Spark, DuckDB, Trino or Athena.
 
 ```bash
 export FASTBCP_DBPARTITION_TARGET_MODE=HIVE
@@ -134,7 +164,7 @@ You can use an expression as the key, in the source's SQL dialect:
 
 ```
 --parallelmethod DataDriven --distributekeycolumn "YEAR(o_orderdate)"
---parallelmethod DataDriven --datadrivenquery "SELECT o_orderdate FROM dim_date WHERE ref_date > getdate() - 30"
+--parallelmethod DataDriven --distributekeycolumn "o_orderdate" --datadrivenquery "SELECT o_orderdate FROM dim_date WHERE ref_date > getdate() - 30"
 ```
 
 In PowerShell, escape `$` inside double quotes, e.g. SQL Server partition function:
@@ -144,10 +174,14 @@ In PowerShell, escape `$` inside double quotes, e.g. SQL Server partition functi
 
 - Default `false` since 0.32 (it was `true` before). The Parallel Parameters page states both
   defaults, so always set `--merge` explicitly when it matters.
-- `--merge true`: chunk files are merged into the single `--fileoutput` file. CSV and Parquet only,
-  local or UNC targets only.
-- `--merge false`: keeps one file per chunk. This is required for cloud targets and for JSON, XLSX
-  and other formats.
+- `--merge true`: chunk files are merged into the single `--fileoutput` file. CSV, TSV, BSON and binary, not
+  gzip-compressed, local or UNC targets only.
+- `--merge false`: keeps one file per chunk, `orders_chunk_000.parquet`, `orders_chunk_001.parquet`, … Required for
+  Parquet, JSON, XLSX, gzip and cloud targets (there `--merge true` is ignored with a warning).
+- **Since 1.8.1, `--merge true` with `.parquet`, `.json` or `.xlsx` is refused**, whatever the method, with exit code 1:
+  `--merge true is not supported for .parquet output (…) ==> use --merge false or leave --merge out`. Remove it from
+  the command (or from the YAML file), and read the chunks as one dataset: the folder, or `orders_*.parquet`. For one
+  single file, use `--parallelmethod None`.
 
 ## Degree tips
 
