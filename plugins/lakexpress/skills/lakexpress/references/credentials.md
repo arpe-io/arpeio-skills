@@ -22,7 +22,7 @@ LakeXpress creates its tables on `lxdb init` or on first use. The entry is check
 | Backend | Entry | Database to create first |
 |---|---|---|
 | PostgreSQL (recommended) | `"ds_type": "postgres", "auth_mode": "classic"`, info `username`, `password`, `server`, `port`, `database` | `CREATE USER lakexpress_admin WITH PASSWORD '…'; CREATE DATABASE lakexpress_log OWNER lakexpress_admin;` (owner needed on PostgreSQL 15+; tables in `public`) |
-| SQL Server | `"ds_type": "mssql"`, same info (+ `trust_server_certificate`) | `CREATE DATABASE lakexpress_log;` + a login/user in `db_owner` (tables and sequences in `dbo`) |
+| SQL Server | `"ds_type": "mssql"`, same info (+ `encrypt`, `trust_server_certificate`) | `CREATE DATABASE lakexpress_log;` + a login/user in `db_owner` (tables and sequences in `dbo`) |
 | MySQL | `"ds_type": "mysql"`, same info | `CREATE DATABASE lakexpress_log CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;` + `GRANT ALL PRIVILEGES ON lakexpress_log.*` |
 | SQLite | `"ds_type": "sqlite", "auth_mode": "filesystem", "info": {"filepath": "/abs/path/lakexpress_log.sqlite"}` | nothing (file and folders created) |
 | DuckDB | `"ds_type": "duckdb", "auth_mode": "filesystem", "info": {"filepath": "/abs/path/lakexpress_log.duckdb"}` | nothing; `:memory:` not supported |
@@ -58,7 +58,7 @@ The source user only needs read access. `info.database` is the default source da
 |---|---|---|
 | `postgres` | `classic`: `username`, `password`, `server`, `port` (5432), `database`, `sslmode` (default `prefer`, also used by the export). `connection_string`: `connection_string` only (libpq form, e.g. `host=… port=5432 dbname=… user=… password=… sslmode=require`, or a `postgresql://` URI) | `GRANT USAGE ON SCHEMA s`, `GRANT SELECT ON ALL TABLES IN SCHEMA s` |
 | `mssql` | `classic` (`username`, `password`, `server`, `port` 1433, `database`, `encrypt` default `true`, `trust_server_certificate` default `false`, `application_intent` `ReadWrite` (default) or `ReadOnly`); `integrated` (Windows auth: `server`, `port`, `database`, no user/password); `connection_string` (ODBC string, e.g. `DRIVER={ODBC Driver 18 for SQL Server};SERVER=host,1433;DATABASE=…;UID=…;PWD=…;Encrypt=yes;TrustServerCertificate=yes;`) | `GRANT SELECT ON SCHEMA::dbo`, `GRANT VIEW DEFINITION ON SCHEMA::dbo` |
-| `oracle` | `classic` only: `username`, `password`, `server`, `port` (1521), `database` (**service name**; a SID is not accepted), `lib_dir` (Instant Client folder = thick mode, needed for Oracle 11.2 and earlier; omit for thin mode, 12.1+) | `SELECT` on the tables, and `GRANT SELECT_CATALOG_ROLE` for the `Physical` (rowid) parallel export of large tables, incremental ones included (see [export.md](export.md)); tables exported by a single thread do not need it |
+| `oracle` | `classic` only: `username`, `password`, `server`, `port` (1521), `database` (**service name**; a SID is not accepted), `lib_dir` (Instant Client folder = thick mode, needed for Oracle 11.2 and earlier; omit for thin mode, 12.1+) | `SELECT` on the tables, and `GRANT SELECT_CATALOG_ROLE` for the `Physical` (rowid) parallel export of large tables, incremental ones included (see [export.md](export.md)); tables exported by a single thread do not need it. Incremental on `ORA_ROWSCN`: `SELECT` on `SYS.V_$DATABASE` (included in that role; incremental.md) |
 | `mysql` | `classic` only: `username`, `password`, `server` (default `localhost`), `port` (3306), `database` (optional) | `GRANT SELECT ON db.*` |
 | `mariadb` | as `mysql` (use `mariadb`, not `mysql`, to label the source correctly) | `GRANT SELECT ON db.*` |
 | `saphana` | `classic`: `username`, `password`, `server`, `port` (39017), `database` (tenant, MDC only). `connection_string`: ODBC string `DRIVER={HDBODBC};SERVERNODE=host:39017;DATABASE=…;UID=…;PWD=…` | `SELECT` on the schema, `SYS.TABLES`, `SYS.COLUMNS` |
@@ -66,9 +66,22 @@ The source user only needs read access. `info.database` is the default source da
 | `db2` (Db2 for LUW; not Db2 for i or z/OS) | `classic` only: `server`, `port` (50000), `database`, `username`, `password` (all but `port` required), `sslmode` (`disable` default, `require`, `verify-ca`, `verify-full`), `sslrootcert` (PEM, required with `verify-ca`). Db2 serves TLS on a separate port: give it in `port` | `SELECT` on the tables; `SELECT` on `SYSCAT.SCHEMATA`, `TABLES`, `COLUMNS`, `TABCONST`, `KEYCOLUSE`, `REFERENCES` (PUBLIC has it unless the database is `RESTRICTIVE`) |
 | `netezza` | `classic` only: `server`, `port` (5480), `database` (a connection sees one database), `username`, `password`, `sslmode` (`disable`, `prefer` default, `require`, `verify-ca`, `verify-full`), `sslrootcert` (PEM, for the verify modes) | `SELECT` on the tables; the `INFORMATION_SCHEMA` views, `_V_TABLE`, `_V_RELATION_KEYDATA` |
 
-- SQL Server: LakeXpress uses the ODBC driver and falls back to `pymssql` if none is installed;
-  `pymssql` supports `classic` only. Self-signed certificate (test servers, `localhost`): add
-  `"trust_server_certificate": true` to stay on the ODBC path.
+- SQL Server: install **Microsoft ODBC Driver 18** (or 17). `pymssql` stands in when no ODBC driver is
+  installed or the ODBC connection fails, for `classic` entries with `application_intent` `ReadWrite`
+  only, and ignores `encrypt` and `trust_server_certificate`. Falling back logs a WARNING with the ODBC
+  error (0.7.0+; silent before). The legacy Windows driver named `SQL Server` cannot trust a self-signed
+  certificate: an encrypted entry that needs it and that `pymssql` cannot open fails at once with an
+  error asking for ODBC Driver 18 (0.7.0+).
+- SQL Server, self-signed certificate (test servers, `localhost`): add `"trust_server_certificate": true`.
+  Write it and `encrypt` as JSON booleans. Since 0.7.0 the strings `"true"` / `"false"`, `"yes"` / `"no"`,
+  `"1"` / `"0"` are read as such and any other value is refused; before, every non-empty string was true
+  (`"encrypt": "false"` encrypted). A misspelt key (`"TrustServerCertificate"`) is ignored, with a
+  WARNING naming the right one (0.7.0+).
+- Session name: LakeXpress's sessions show as `LakeXpress <version>` (0.7.0+) on SQL Server, Fabric,
+  PostgreSQL, MySQL, MariaDB and Oracle (`module`; `program` is `LakeXpress_<version>` in thin mode).
+  `"application_name": "…"` in `info` sets another name; an `APP=` or `application_name` already in a
+  `connection_string` is kept. The export sessions are named by FastBCP; SAP HANA, Teradata, Db2 and
+  Netezza sessions are not named.
 - SAP HANA: FastBCP needs the HDBDOTNETCORE runtime; set the `HDBDOTNETCORE` environment variable to its
   folder before running LakeXpress.
 - `port` is a JSON number.
@@ -83,8 +96,8 @@ The source user only needs read access. `info.database` is the default source da
 - Db2 and Netezza: no IBM client needed; LakeXpress reads their catalog through ArpeDb2 / ArpeNetezza
   ADBC drivers embedded in its binary, so the license needs its ADBC block (exit 13 without it), even
   with Netezza `"use_adbc": false`. Invalid `auth_mode`, missing key or `sslmode`: exit 10. Db2 needs
-  FastBCP 1.7.0+ (bundled 1.7.1; an older `--fastbcp_dir_path` exits 34).
-- **Netezza has not yet been run against a real server** (0.6.14 to 0.6.16): try a small schema first.
+  FastBCP 1.7.0+ (the bundled one is newer; an older `--fastbcp_dir_path` exits 34).
+- **Netezza has not yet been run against a real server** (0.6.14 to 0.7.1): try a small schema first.
 
 ### ADBC extraction (`use_adbc`)
 

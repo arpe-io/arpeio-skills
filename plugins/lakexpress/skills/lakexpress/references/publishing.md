@@ -1,7 +1,8 @@
 # LakeXpress – Publishing to data platforms
 
-Publishing is optional and runs after the export, from the Parquet files in storage. It is set in
-`config create` (`--publish_target` + options) and run by `sync` or `'sync[publish]'`.
+Publishing is optional and reads the Parquet files in storage. It is set in `config create`
+(`--publish_target` + options) and run by `sync` or `'sync[publish]'`. It starts after the last export,
+except with `sync` on Snowflake, which publishes each table as soon as it is exported (0.7.0+).
 
 ## Overview
 
@@ -29,8 +30,8 @@ Publishing is optional and runs after the export, from the Parquet files in stor
 - Several source schemas into one target schema: `--publish_schema_pattern "consolidated"` (or
   `"{subpath}"`) with `--publish_table_pattern "{schema}_{table}"`.
 - A wrong pattern stops `sync` before the export (exit 10).
-- Existing tables are replaced on each publish (Glue always recreates; DuckLake drops and recreates a
-  table exported in full or a baseline). Tables of incremental runs are kept across runs (incremental.md).
+- A table exported in full replaces the existing one on each publish. What a run of an incremental table
+  does to it depends on the target, the method and the strategy (incremental.md).
 - The table folder holds every incremental run exported (0.6.10+): it is not a deduplicated table. A
   reader that lists it recursively (Fabric Lakehouse views, the Snowflake table of a full export into a
   folder that was once incremental) reads every run.
@@ -45,7 +46,20 @@ Publishing is optional and runs after the export, from the Parquet files in stor
   before creating any table and stops with an error naming both when they differ (0.6.2+; a
   `directory` that is a parent of the stage URL is not accepted). Snowflake's `gcs://` and `azure://`
   forms count as LakeXpress's `gs://` and `abfss://`.
-- Grants (docs): `CREATE SCHEMA ON DATABASE`, `USAGE ON WAREHOUSE`, `USAGE ON STAGE` for the role used.
+- Grants (docs): `USAGE`, `CREATE SCHEMA` on the database, `USAGE` on the warehouse, on the stage and on its
+  schema, for the role used. Without `CREATE SCHEMA` on the database (0.7.0+): create the target schemas
+  beforehand and grant `USAGE, CREATE TABLE, CREATE EXTERNAL TABLE, CREATE VIEW` on them. Before 0.7.0
+  `CREATE SCHEMA` was needed even when the schemas existed (`Failed to create schema`, exit 46).
+- **`sync` publishes each table as soon as its export completes** (0.7.0+), with `--publish_n_jobs`
+  threads (default `--n_jobs`), each on its own connection: size the warehouse for that many statements.
+  - The write strategies, the stage and the schemas are checked before the first export. If that fails,
+    the exports still run and nothing is published. Fix it, then `'sync[publish]'` after exit 46, or
+    `sync --resume` after exit 47 (some exports failed too).
+  - One progress line: `Sync: [###---] 42.0% (exported 12/50, published 9/50) - 01:23`.
+  - A run that ends with an export error (13, 43…) has published the tables exported before it.
+  - `--resume` exports then publishes what was not exported, publishes what was only exported, and skips
+    what was published. Ctrl+C cancels the publishes still queued; the running ones finish.
+  - `'sync[export]'` then `'sync[publish]'` keeps the two steps, to publish only after every export.
 - External: tables expose a `VALUE` column; LakeXpress also creates views `V_<table>` with typed columns
   (prefix fixed), unless `--no_views`. For a table exported in full, refresh it after new files:
   `ALTER EXTERNAL TABLE EXT_TPCH_1.CUSTOMER REFRESH;` (never an incremental `append` table: see below).
@@ -58,8 +72,9 @@ Publishing is optional and runs after the export, from the Parquet files in stor
   before keep their shifted values until published again: a full publish recreates them, incremental
   tables must be dropped first.
 - Incremental tables (0.6.8+; before 0.6.8 they were not published correctly, troubleshooting.md):
-  - `upsert` / `delete_insert` tables are internal tables in schema `<schema>` (not `EXT_<schema>`),
-    whatever `--publish_method`, and get no `V_` view.
+  - `upsert` / `delete_insert` tables are internal tables, whatever `--publish_method`, and get no `V_`
+    view. They follow `--publish_schema_pattern` and `--publish_table_pattern` (0.7.0+; before, always the
+    source names). Without a schema pattern they are in schema `<schema>`, not `EXT_<schema>`.
   - `append` with `external`: the external table is located above the run folders, and each publish
     registers the files of its run. Do not `REFRESH` such a table yourself: a full refresh would also
     register runs that were exported but not published.
@@ -129,9 +144,14 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
 
 - `internal` = managed Delta tables (time travel, `OPTIMIZE`…). No `--databricks_catalog` flag: the catalog
   is the entry's `catalog`. `--databricks_table_type` was renamed `--publish_method`.
+- Incremental tables need `internal`: the table is kept and each increment is added (0.7.0+, checked by
+  unit tests only; before, dropped at every publish). An `external` one holds the last run only.
 - `auth_mode` is `token` only: `oauth` is rejected with an error (0.6.2+; it never ran an OAuth flow).
 
 ## Microsoft Fabric (Lakehouse)
+
+This section is about the Lakehouse. On the Fabric **Warehouse** (no `fabric_target`), an incremental table
+is kept and each increment is added since 0.7.0 (checked by unit tests only).
 
 - The entry needs `"fabric_target": "lakehouse"`; storage is a `onelake` entry
   (`onelake://workspace/lakehouse/` or `onelake://workspace/lakehouse.Lakehouse/Files/`).
@@ -152,6 +172,8 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
 - External tables: no clustering or partitioning. Native (`internal`) tables are a snapshot.
 - `--pk_constraints` adds `PRIMARY KEY (...) NOT ENFORCED` to the native tables LakeXpress creates
   (0.6.2+; no effect before). An existing table kept for `append` is not changed.
+- `append` with `internal`: loading the same baseline twice doubles its rows (`'sync[publish]'` leaves out
+  increments already published, not baselines): drop the table first.
 
 ## Amazon Redshift
 
@@ -160,9 +182,18 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
   Glue access (external). Cluster and bucket in the **same region**. Without `iam_role` in the entry,
   publishing stops with an error (0.6.2+; before, it created empty tables and reported success).
 - External (Spectrum): the external schema creates its Glue database if needed. Internal: `COPY` reads
-  every Parquet file of the table folder. Decimals keep the source precision (`DECIMAL(38,18)` only when
-  the source has none).
+  every Parquet file of the table folder (of the run folder for an incremental table). Decimals keep the
+  source precision (`DECIMAL(38,18)` only when the source has none).
 - `--pk_constraints`: informational, internal tables only.
+- Incremental tables (0.7.0+; before, the table held its last run only):
+  - Internal: each increment is loaded with `COPY` into the existing table.
+  - External: the table is located on `<schema>/<table>/` and reads **every** run folder below it. When
+    the folder holds more than one baseline (after a watermark reset), the publish of the table fails and
+    names the folders to delete: delete them from S3 (old baseline and its increments), then
+    `'sync[publish]' --run_id <RUN_ID>`. A run exported by 0.6.9 or earlier is refused too.
+  - External: do not leave an exported increment unpublished. The next `sync` exports its rows again into
+    another folder, and Spectrum reads both. After exit 46, run `'sync[publish]'` before the next `sync`.
+- Before 0.7.0 an external table could not be published twice (*Table already exists*, exit 46).
 
 ## MotherDuck
 
@@ -195,12 +226,17 @@ URL 's3://my-datalake-bucket/lakexpress/' WITH (STORAGE CREDENTIAL my_s3_credent
   published empty, `No files found` for `upsert` / `delete_insert`).
 - Incremental `append`: each increment's files are added to the table (0.6.10+; before, the table held
   only the last run).
+- LakeXpress creates the catalog at the first publish. Its data path, where DuckLake writes the rows of
+  `upsert` / `delete_insert` tables (`<data path>/<target schema>/<table>/`), is the storage directory, or
+  the output folder with `--output_dir` (0.7.0+; before, *data_path is not set*, exit 46). An existing
+  catalog keeps its own.
 - Query: `ATTACH 'sqlite:/path/ducklake_catalog.sqlite' AS lake (TYPE ducklake);` (after
   `INSTALL ducklake; LOAD ducklake;`).
 
 ## Incremental loading strategies by target
 
-`!append` works everywhere. `!upsert` and `!delete_insert` (need a source primary key):
+`!append` is accepted everywhere; the runs accumulate on some targets only (table in incremental.md).
+`!upsert` and `!delete_insert` (need a source primary key):
 
 | Target | `upsert` / `delete_insert` |
 |---|---|

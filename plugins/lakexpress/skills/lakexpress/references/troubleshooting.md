@@ -1,4 +1,4 @@
-# LakeXpress – Troubleshooting and known 0.6.16 behaviours
+# LakeXpress – Troubleshooting and known 0.7.1 behaviours
 
 ## Known behaviours to plan around
 
@@ -8,9 +8,16 @@
 | Publish patterns are checked by `sync`, not by `config create` (exit 10, `Table pattern must include {table}` / `Invalid tokens … {table}`) | Table pattern contains `{table}`; schema pattern never does (all targets, not only Glue) |
 | An invalid `--incremental_table` (e.g. type `timestamp`) exits 10: nothing is created (0.6.14+). Before 0.6.14 the configuration was saved without its incremental tables and ran full exports | Fix the spec and create again; before 0.6.14, `config delete --sync_id … --confirm` first |
 | DuckDB LakeXpress DB before 0.6.2: `--incremental_table` entries are not saved (`Failed to create incremental table config: … 'lastrowid'`), `config create` still exits 0; the tables are then fully exported each run | Fixed in 0.6.2; before, use a PostgreSQL, SQL Server or SQLite LakeXpress DB for incremental syncs |
-| After a run with failed tables (exit 40), `sync` publishes the **latest completed run**, i.e. an earlier run if there is one (or nothing: `No completed export run found for publish`) | `sync --resume` first (it publishes once the run completes), or publish a given run: `'sync[publish]' --run_id <RUN_ID>` |
-| A run that crashed stays `running` and blocks the next ones (`… is already running`, exit 10) | `cleanup --sync_id … --status running` (try `--dry-run` first). Before 0.6.7 `cleanup` failed with `RUN_DELETE_FAILED` on a run that had exported at least one file: upgrade |
-| Incremental locks left by a crash block the tables | `lxdb locks`, then `lxdb release-locks --confirm` (`--max_age_hours`, `--table_id`) |
+| After a run with failed tables (exit 40), before 0.7.0 `sync` published the **latest completed run**, i.e. an earlier run if there was one, or nothing | 0.7.0+ publishes the tables this run exported. `sync --resume` then exports and publishes the failed ones. `'sync[publish]'` without `--run_id` still takes the latest completed run |
+| A run that crashed stays `running` and blocks the next ones (`… is already running`, exit 1) | Check that its process is gone, then `sync --sync_id … --resume --force` (0.7.0+): tables already exported are kept, interrupted ones are exported again. Before 0.7.0, or to drop the run: `cleanup --sync_id … --status running` (try `--dry-run` first) |
+| `--resume` of a crashed run, before 0.7.0: refused while `running`; a table that was being exported when the process stopped could be skipped, with exit 0 | Upgrade; check that table in the target |
+| Snowflake: tables appear in the target while the run is still exporting, and after a run that failed (exit 13, 43…) (0.7.0+) | Expected: `sync` publishes each table as soon as it is exported. To publish only after every export: `'sync[export]'` then `'sync[publish]'` |
+| Snowflake: too many statements at once on the warehouse, or the publish lags behind the exports (0.7.0+) | `--publish_n_jobs` on `config create` (default: `--n_jobs`) |
+| Snowflake `upsert` / `delete_insert` tables ignored the publish patterns before 0.7.0 | After the upgrade they are created under the pattern names with the next increment only: reset their watermark (incremental.md) and drop the old tables |
+| Incremental tables on Redshift, Databricks and Fabric Warehouse held the rows of the last run only (before 0.7.0) | Upgrade, then reset the watermark once to reload them (incremental.md). Redshift `external`: delete the table's old run folders from S3 first. Databricks: `--publish_method internal`; an `external` table still holds the last run only |
+| DuckDB LakeXpress DB with `--n_jobs` > 1: tables recorded with 0 rows in `status`, `export_jobs` and the watermark history (before 0.7.0) | The files were complete; upgrade |
+| `cleanup --older-than` fails (exit 1, nothing deleted) with a SQL Server or MySQL LakeXpress DB, before 0.7.1 | Upgrade, or `cleanup` without `--older-than` |
+| Incremental locks left by a crash block the tables | `sync --resume --force` if the run is still `running` (0.7.0+); then `lxdb locks`, then `lxdb release-locks --confirm` (`--max_age_hours`, `--table_id`) |
 | `--error_action fail` (default) stops at the first failed table | `--error_action continue` to export the rest, then `--resume` |
 | No table matches the schema / table filters: exit 44 and the run is recorded as `failed` (exit 0 before 0.6.2; in 0.6.0 the run also stayed `running` and blocked the next ones until `cleanup`) | Check `--source_schema_name` (case, patterns) and the source permissions |
 | A configuration cannot be changed | `config delete --confirm` + `config create`; incremental watermarks start again |
@@ -28,7 +35,8 @@
 | SQL Server behind an Always On listener with read-only routing, before 0.6.2: the export read a secondary while the watermark came from the primary, and rows could be skipped | 0.6.2+: both use `application_intent` (default `ReadWrite` = primary) |
 | `$env{VAR}` not set anywhere in the file stops every command (exit 10), even for unused entries | Set all referenced variables, or split the file |
 | SQLite / DuckDB LakeXpress DB with a relative `filepath` | Use an absolute path; otherwise each working directory gets its own empty DB |
-| SQL Server LakeXpress DB or source with a self-signed certificate: `pyodbc` TLS fails and LakeXpress falls back to `pymssql` (classic auth only) | Add `"trust_server_certificate": true` to `info` |
+| SQL Server LakeXpress DB or source with a self-signed certificate: the ODBC connection fails and LakeXpress falls back to `pymssql` (`classic`, `ReadWrite` only), which ignores the TLS settings; a WARNING gives the ODBC error (0.7.0+). Before 0.7.0 each connection could lose 30 s without a message | Add `"trust_server_certificate": true` to `info`, and install ODBC Driver 18 if the WARNING names the legacy `SQL Server` driver |
+| SQL Server entry with `"encrypt": "false"` or `"trust_server_certificate": "false"` as strings: read as true before 0.7.0, as false since | After an upgrade the connection can become unencrypted, or refuse a self-signed certificate: set the JSON booleans you want |
 | Relative `--output_dir` before 0.4.9 was resolved from FastBCP's `engine/` folder | 0.4.9+ saves it as an absolute path; with older versions pass an absolute path |
 | Fabric entry without `"fabric_target": "lakehouse"` uses the Fabric **Warehouse** publisher | Add it for the Lakehouse |
 | Snowflake external tables don't see new files | `ALTER EXTERNAL TABLE … REFRESH;`. Not for an incremental `append` table (0.6.8+): LakeXpress registers the files of each published run, and a full refresh would also register runs that were exported but not published |
@@ -68,9 +76,11 @@
 | Symptom | Cause / fix |
 |---|---|
 | `the following arguments are required: -a/--auth_file, --lxdb_auth_id` (exit 2) | Every command needs both, placed after the command |
-| `unrecognized arguments` (exit 2) | Option before the command, or a `config create` option given to `sync` (`sync` only takes `--sync_id`, `--resume`, `--run_id`, `--fastbcp_dir_path` + common options) |
+| `unrecognized arguments` (exit 2) | Option before the command, or a `config create` option given to `sync` (`sync` only takes `--sync_id`, `--resume`, `--force`, `--run_id`, `--fastbcp_dir_path` + common options) |
 | `Connection 'x' not found in credentials file. Available connections: [...]` (exit 10) | Wrong id; the message lists the keys |
 | `Missing required key 'server'` / `'database'` / `'filepath'` (exit 10) | LakeXpress DB entry incomplete (credentials.md) |
+| `This LakeXpress database was created before 0.7.0 and cannot store --publish_n_jobs` / `--parquet_row_group_size` (exit 10) | Run once the `ALTER TABLE export_syncs ADD …` statement of the message in the LakeXpress DB, then `config create` again |
+| `--force takes over an interrupted run: use it with --resume` (exit 10) | Add `--resume` |
 | `Sync 'x' already exists` (exit 10) | Choose another `--sync_id` or delete the old configuration |
 | `Invalid sync_id format` (exit 10) | 1–64 letters, digits, `_`, `-` |
 | `Invalid incremental type 'timestamp'` (exit 10) | Use `datetime` (or `date`, `int`, `bigint`, `auto`) |
@@ -88,11 +98,15 @@
 | MotherDuck / DuckLake: *Unsupported compression codec "LZ4"* | Use `--compression_type Lz4Raw` (0.6.16+) or `Zstd`, not `Lz4` |
 | Teradata export through ADBC cannot connect | No TLS on port 443 and no TTU client: install TTU (or set `ARPETERADATA_TTU_PATH`), or `"use_adbc": false` |
 | Databricks `auth_mode: "oauth"` rejected | Use `"token"` (a service principal's token goes in `access_token`) |
+| Redshift external table: publish fails with `… holds the folders of more than one baseline` (0.7.0+) | The watermark was reset: delete from S3 the folders of the earlier baseline and of its increments (the error names the baselines), then `'sync[publish]' --run_id <RUN_ID>` |
+| Redshift external table: *Table already exists* on the second publish (exit 46, before 0.7.0) | Upgrade |
+| DuckLake: *data_path is not set* with `--output_dir` and a new catalog (exit 46, before 0.7.0) | Upgrade |
+| Snowflake: `Failed to create schema` though the schema exists (role without `CREATE SCHEMA`, before 0.7.0) | Upgrade, or `GRANT CREATE SCHEMA ON DATABASE`. 0.7.0+ only fails when the schema is missing |
 | Redshift publishing stops: no `iam_role` | Add the role ARN to the Redshift entry (before 0.6.2 it created empty tables and reported success) |
-| Exit 41 / 46 / 47 | Every table failed (nothing published) / publishing failed after a good export (`'sync[publish]'` again) / both had failures (`sync --resume`) |
-| Exit 43 (0.6.8+) | The export job of at least one table could not be created (the log names it); the other tables were exported, the run is recorded as `failed` and nothing is published. Fix the cause and run `sync` again: incremental tables are exported again from their watermark, which did not move |
+| Exit 41 / 46 / 47 | Every table failed (nothing published) / publishing failed after a good export (`'sync[publish]'` again, before the next `sync`) / both had failures (`sync --resume`) |
+| Exit 43 (0.6.8+) | The export job of at least one table could not be created (the log names it); the other tables were exported, the run is recorded as `failed` and nothing is published (Snowflake, 0.7.0+: the exported tables are). Fix the cause and run `sync` again, not `--resume`: incremental tables that were not published are exported again from their watermark |
 | `cleanup` fails with `RUN_DELETE_FAILED`, and the run keeps blocking the next ones (before 0.6.7) | Upgrade to 0.6.7+ |
-| Exit 45 | `--resume` with no incomplete run or an unknown `--run_id`; `'sync[publish]'` with no completed run |
+| Exit 45 | `--resume` with no incomplete run or an unknown `--run_id` (1 before 0.7.0); `'sync[publish]'` with no completed run |
 | Every command exits 0 even on failure | LakeXpress before 0.6.0: read the log, or upgrade |
 | `auth_mode: connection_string` source: FastBCP `Unknown argument found` (before 0.5.0), or the export rejects the string (before 0.6.2) | 0.6.2+ converts the string for FastBCP (`info.fastbcp_connection_string` to set it yourself); or use `classic` |
 | `--log_dir` ignored, logs in the current directory (before 0.6.2) | Fixed in 0.6.2 |
@@ -108,8 +122,10 @@
 | Oracle `ORA-12154` / `ORA-28000` / thick-mode library not found | Service name / account locked (`ALTER USER … ACCOUNT UNLOCK`) / `lib_dir` and `LD_LIBRARY_PATH`; 12.1+: remove `lib_dir` (thin mode) |
 | SAP HANA export fails in FastBCP | Set `HDBDOTNETCORE` to the runtime folder |
 | Snowflake: `no file of '<folder>' is registered in external table …`, or the publish stops saying the external table cannot take the run | An external `append` table created by an earlier version (before 0.6.10) cannot take a run of the current layout: reset the table's watermark (delete its `incremental_watermarks` row) and sync again; dropping the table alone is not enough |
+| Oracle: WARNING `Could not read the current SCN of the Oracle source` (0.7.1+) | The run works, but reads each `ORA_ROWSCN` table once more. `GRANT SELECT ON SYS.V_$DATABASE` (or `EXECUTE ON SYS.DBMS_FLASHBACK`) to the source user |
+| Oracle `ORA_ROWSCN` table: more rows exported than changed, duplicates with `append` | Oracle keeps one SCN per block unless the table has `ROWDEPENDENCIES`: use `!upsert` or `!delete_insert` |
 | Incremental watermark does not advance | No new rows (`SELECT MAX(column)` equals the watermark), or, with a publish target (0.6.8+), the table was not published: check the publish step and its failed tables |
-| An incremental table fails because its watermark lock is held (0.6.10+) | Another run is exporting it, or a crashed run left the lock: `lxdb locks`, then `lxdb release-locks --table_id <id> --confirm` |
+| An incremental table fails because its watermark lock is held (0.6.10+) | Another run is exporting it, or a crashed run left the lock: `lxdb locks`, then `lxdb release-locks --table_id <id> --confirm`, and run `sync` again (`--resume` does not retry this table) |
 | A table fails with `Could not list the folder` / `Could not delete` (0.6.11+) | The storage credentials lack list / delete rights: S3 `s3:ListBucket` + `s3:DeleteObject`, GCS `Storage Object User`; then `sync --resume` |
 | Exit 48 | `--generate_metadata` could not describe some exported tables (named in the summary: source catalog read, primary key, file write). The data is exported and published |
 | Every export fails with `'ascii' codec can't decode byte …` on Linux (before 0.6.14) | No locale set (cron, systemd, `env -i`, minimal containers): set `LANG=C.UTF-8`, or upgrade |
