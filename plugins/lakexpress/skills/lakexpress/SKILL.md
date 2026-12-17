@@ -82,14 +82,14 @@ matters (a rejected option, an unexpected exit code).
    Performance: `--n_jobs` (tables in parallel) × `--fastbcp_p` (processes per table ≥
    `--large_table_threshold` rows), `--publish_n_jobs` (Snowflake tables published in parallel).
    Publishing: `--publish_target`, `--publish_method`, naming patterns. Incremental:
-   `--incremental_table` (repeat). Name it with `--sync_id` for scripts.
+   `--incremental_table` (repeat). Always name it with `--sync_id` (see the hard rules).
 4. **`sync`** – `--auth_file`, `--lxdb_auth_id`, `--sync_id`: exports, then publishes if configured.
    On Snowflake each table is published as soon as its export completes (0.7.0+), on the other targets
    after the last export. `'sync[export]'` / `'sync[publish]'` run one step. A sync configuration
    cannot be edited: delete it (`config delete … --confirm`) and create it again (incremental watermarks
    restart from scratch).
 5. **Output** – the credentials JSON (placeholders or `$env{}` for secrets), the `config create` command,
-   the `sync` command with `<SYNC_ID>` (or the `--sync_id` chosen), then a short summary with
+   the `sync` command with the same `--sync_id`, then a short summary with
    assumptions and what to check (exit code, `status`).
 
 ## Hard rules (0.7.1)
@@ -138,6 +138,9 @@ matters (a rejected option, an unexpected exit code).
   `SELECT_CATALOG_ROLE`. `--fastbcp_p` is -1023 to 1023: `0` = every core, `-N` = cores / N.
 - Use **long flags** in generated commands (`--auth_file`, `--include`, `--exclude`, `--fastbcp_p`), not
   `-a`, `-i`, `-e`, `-p`.
+- Every generated `config create` passes **`--sync_id`** right after `--lxdb_auth_id`, a snake_case
+  name of source and target (`pg_to_s3`, `mssql_to_snowflake_incremental`), reused by `sync` and
+  `status`. Without it the ID is generated (`sync-YYYYMMDD-xxxxxx`) and must be copied from the output.
 - Never put real secrets in what you show; prefer `$env{VAR}` and tell the user to `chmod 600` the file.
 
 ## Shell conventions
@@ -158,19 +161,19 @@ PostgreSQL schema `sales` to S3, published as Snowflake internal tables, 4 table
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_sales_to_snowflake \
   --source_db_auth_id source_postgres \
   --source_schema_name sales \
   --target_storage_id s3_01 \
   --publish_target snowflake_prod \
   --publish_method internal \
-  --sync_id sales-to-snowflake \
   --n_jobs 4 \
   --fastbcp_p 2
 
 ./LakeXpress sync \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
-  --sync_id sales-to-snowflake
+  --sync_id pg_sales_to_snowflake
 ```
 
 ## After a run

@@ -4,7 +4,9 @@ Entry names (`lxdb_postgres`, `source_postgres`, `source_mssql`, `source_oracle`
 `azure_01`, `onelake_01`, `snowflake_prod`, …) are keys of `credentials.json` (credentials.md). Linux
 syntax; PowerShell at the end. FastBCP is bundled in `engine/` and the license is saved in
 its default place (environment.md). Every `sync` takes `--auth_file`, `--lxdb_auth_id` and
-`--sync_id` (`<SYNC_ID>` = the id printed by `config create`, or the one you chose).
+`--sync_id`. Each `config create` names its sync with `--sync_id` (snake_case, right after
+`--lxdb_auth_id`) and the commands of the same example reuse that name; `<SYNC_ID>` = the id of your
+sync (without `--sync_id`, `config create` generates one and prints it).
 
 ## First export: PostgreSQL schema → local Parquet
 
@@ -14,14 +16,15 @@ its default place (environment.md). Every `sync` takes `--auth_file`, `--lxdb_au
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_local \
   --source_db_auth_id source_postgres \
   --source_schema_name public \
   --output_dir ./exports \
   --n_jobs 4 \
   --fastbcp_p 2
 
-./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
-./LakeXpress status --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
+./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_to_local
+./LakeXpress status --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_to_local
 ```
 
 Files: `exports/public/<table>/*.parquet`. To try without a database server, use a SQLite LakeXpress DB
@@ -33,6 +36,7 @@ entry (`"ds_type": "sqlite", "auth_mode": "filesystem", "info": {"filepath": "/a
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id mssql_to_azure \
   --source_db_auth_id source_mssql \
   --source_schema_name sales \
   --target_storage_id azure_01 \
@@ -48,6 +52,7 @@ entry (`"ds_type": "sqlite", "auth_mode": "filesystem", "info": {"filepath": "/a
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_s3_filtered \
   --source_db_auth_id source_postgres \
   --source_schema_name "sales%, marketing%" \
   --include "fact_%, dim_%" \
@@ -64,6 +69,7 @@ entry (`"ds_type": "sqlite", "auth_mode": "filesystem", "info": {"filepath": "/a
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_snowflake_external \
   --source_db_auth_id source_postgres \
   --source_schema_name tpch_1 \
   --target_storage_id s3_01 \
@@ -79,6 +85,7 @@ Schema `EXT_tpch_1`, external tables + `V_<table>` views. Add `--no_views` to sk
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_snowflake_internal \
   --source_db_auth_id source_postgres \
   --source_schema_name tpch_1 \
   --target_storage_id s3_01 \
@@ -102,6 +109,7 @@ The source entry has `"use_adbc": true` next to `ds_type` (credentials.md):
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id oracle_to_snowflake \
   --source_db_auth_id source_oracle_adbc \
   --source_schema_name SALES \
   --target_storage_id s3_01 \
@@ -121,6 +129,7 @@ the option Snowflake rounds beyond the 18th decimal place (publishing.md).
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id mssql_to_databricks \
   --source_db_auth_id source_mssql \
   --source_schema_name dbo \
   --target_storage_id s3_01 \
@@ -138,6 +147,7 @@ Tables `<catalog of the entry>.bronze_dbo.<table>`.
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_fabric \
   --source_db_auth_id source_postgres \
   --source_schema_name tpch_1 \
   --target_storage_id onelake_01 \
@@ -157,6 +167,7 @@ The `fabric_lakehouse` entry has `"fabric_target": "lakehouse"`. External (SQL v
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_bigquery \
   --source_db_auth_id source_postgres \
   --source_schema_name tpch_1 \
   --target_storage_id gcs_01 \
@@ -175,6 +186,7 @@ Dataset `lx_tpch_1`. Without `--publish_method internal` and a pattern: external
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id oracle_to_glue \
   --source_db_auth_id source_oracle \
   --source_schema_name SALES \
   --target_storage_id s3_01 \
@@ -197,15 +209,15 @@ key-based method is set:
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id db2_to_s3 \
   --source_db_auth_id source_db2 \
   --source_schema_name SALES \
   --target_storage_id s3_01 \
   --fastbcp_table_config "SALES.ORDERS:RangeId:ORDER_ID:8" \
   --compression_type Lz4Raw \
-  --sync_id db2-sales \
   --n_jobs 4
 
-./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id db2-sales
+./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id db2_to_s3
 ```
 
 ## Amazon Redshift internal tables
@@ -214,6 +226,7 @@ key-based method is set:
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_to_redshift \
   --source_db_auth_id source_postgres \
   --source_schema_name public \
   --target_storage_id s3_01 \
@@ -230,7 +243,7 @@ key-based method is set:
 ```bash
 # MotherDuck internal tables in schema lx_tpch_1 of the entry's database
 ./LakeXpress config create \
-  --auth_file credentials.json --lxdb_auth_id lxdb_postgres \
+  --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_to_motherduck \
   --source_db_auth_id source_postgres --source_schema_name tpch_1 \
   --target_storage_id s3_01 \
   --publish_target motherduck_prod --publish_method internal \
@@ -238,7 +251,7 @@ key-based method is set:
 
 # DuckLake catalog over the exported files (schema = source schema)
 ./LakeXpress config create \
-  --auth_file credentials.json --lxdb_auth_id lxdb_postgres \
+  --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_to_ducklake \
   --source_db_auth_id source_postgres --source_schema_name tpch_1 \
   --target_storage_id s3_01 \
   --publish_target ducklake_catalog --publish_schema_pattern "{schema}"
@@ -250,6 +263,7 @@ key-based method is set:
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id teradata_to_local \
   --source_db_auth_id source_teradata \
   --source_schema_name claims \
   --output_dir /data/claims \
@@ -264,6 +278,7 @@ key-based method is set:
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id pg_sales_to_snowflake_incremental \
   --source_db_auth_id source_postgres \
   --source_schema_name sales \
   --target_storage_id s3_01 \
@@ -272,12 +287,11 @@ key-based method is set:
   --incremental_safety_lag 600 \
   --publish_target snowflake_prod \
   --publish_method internal \
-  --sync_id sales-incremental \
   --n_jobs 4 \
   --publish_n_jobs 2
 
 # every run (cron): first run = full baseline, then only new rows
-./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id sales-incremental
+./LakeXpress sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_sales_to_snowflake_incremental
 ```
 
 `sales.orders` must have a primary key. `sales.order_items` (`append`): the first run replaces the
@@ -296,14 +310,14 @@ GRANT SELECT ON SYS.V_$DATABASE TO <source user>;
 ./LakeXpress config create \
   --auth_file credentials.json \
   --lxdb_auth_id lxdb_postgres \
+  --sync_id oracle_orders_to_snowflake_scn \
   --source_db_auth_id source_oracle_adbc \
   --source_schema_name SALES \
   --include ORDERS \
   --target_storage_id s3_01 \
   --incremental_table "SALES.ORDERS:ORA_ROWSCN:bigint!upsert" \
   --publish_target snowflake_prod \
-  --publish_method internal \
-  --sync_id orders-scn
+  --publish_method internal
 ```
 
 `SALES.ORDERS` needs a primary key; `!append` would load unchanged rows of the same block twice
@@ -344,12 +358,13 @@ $env:LX_PG_PASSWORD = "<password>"
 .\LakeXpress.exe config create `
   --auth_file credentials.json `
   --lxdb_auth_id lxdb_postgres `
+  --sync_id pg_to_local_windows `
   --source_db_auth_id source_postgres `
   --source_schema_name public `
   --output_dir C:\data\exports `
   --n_jobs 4 `
   --fastbcp_p 2
 
-.\LakeXpress.exe sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
-.\LakeXpress.exe 'sync[publish]' --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id <SYNC_ID>
+.\LakeXpress.exe sync --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_to_local_windows
+.\LakeXpress.exe 'sync[publish]' --auth_file credentials.json --lxdb_auth_id lxdb_postgres --sync_id pg_to_local_windows
 ```
