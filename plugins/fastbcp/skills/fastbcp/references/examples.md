@@ -532,6 +532,84 @@ in 1.7 (FastBCP adds `Patch2=15`).
   --merge false
 ```
 
+## Informix via ADBC → Parquet, RangeId, no Informix client (1.9+)
+
+Linux:
+
+```bash
+./FastBCP \
+  --connectiontype adbc_informix \
+  --server "ifxserver.company.corp:9089" \
+  --database "stores" \
+  --user "informix" \
+  --password '{secret:file:ifx_reader}' \
+  --sourceschema "informix" \
+  --sourcetable "orders" \
+  --directory "/data/export/orders" \
+  --fileoutput "orders.parquet" \
+  --parallelmethod RangeId \
+  --distributekeycolumn "order_num" \
+  --paralleldegree 8
+```
+
+Windows (PowerShell), a query with an Informix row limit:
+
+```powershell
+.\FastBCP.exe `
+  --connectiontype adbc_informix `
+  --server "ifxserver.company.corp:9089" `
+  --database "stores" `
+  --user "informix" `
+  --password '{secret:wincred:IFX_stores_reader}' `
+  --query "SELECT FIRST 100000 order_num, customer_num, order_date, ship_charge FROM orders ORDER BY order_date DESC" `
+  --directory "C:\temp" `
+  --fileoutput "last_orders.parquet" `
+  --parallelmethod None
+```
+
+`--server` is the **DRDA** listener (`drsoctcp`, port `9089` by default), not the SQLI port. `--database` is required,
+logged or not. No `--trusted`. Parquet only: for CSV, use `odbc` (below). Keep `None` with `FIRST n`: with a parallel
+method the limit applies to each chunk. TLS: the `drsocssl` port and `SSL Mode=verify-full;SSL Root Cert=<ca.pem>` in
+`--sourceconnectstring` (connections.md).
+
+## Informix via ODBC → CSV (PowerShell, 1.9+)
+
+IBM's Db2 ODBC / CLI driver over DRDA. Since 1.9 FastBCP sees the Informix server: it adds `Patch2=15` (on 1.8.x and
+older, add it yourself, or `DECIMAL` values are multiplied by 10^scale on a decimal-comma Windows) and writes Informix
+SQL for the parallel methods. `DATE` columns come out as timestamps.
+
+```powershell
+.\FastBCP.exe `
+  --connectiontype "odbc" `
+  --sourceconnectstring "Driver={IBM DB2 ODBC DRIVER};Hostname=ifxserver.company.corp;Port=9089;Protocol=TCPIP;Database=stores;Uid=informix;Pwd={secret:wincred:IFX_stores_reader};Authentication=SERVER" `
+  --query "SELECT order_num, customer_num, order_date, ship_charge FROM orders" `
+  --directory "C:\temp" `
+  --fileoutput "ifx_orders.csv" `
+  --decimalseparator "." `
+  --delimiter "|" `
+  --parallelmethod "Ntile" `
+  --distributekeycolumn "order_num" `
+  --paralleldegree 4 `
+  --merge false
+```
+
+## SQL Server backup: who deleted what (log events, 1.9+)
+
+```bash
+./FastBCP \
+  --connectiontype backup_mssql \
+  --server "/var/opt/mssql/backup" \
+  --database "sales_full.bak;sales_log_*.trn" \
+  --query "SELECT * FROM arpemsbackup.log_events WHERE commit_time >= '2026-12-07 08:00:00' AND action IN ('DELETE', 'TRUNCATE')" \
+  --directory "/export/sales_events" \
+  --fileoutput "events.parquet" \
+  --parallelmethod None
+```
+
+One row per delete, truncate or drop, with the table, the row count, the commit time and LSN, the transaction name and
+the login SID. `arpemsbackup.log_events_summary` gives counts per minute instead. The `WHERE` takes only `commit_time`,
+`action`, `schema_name`, `table_name` and `object_id`, joined by `AND` (connections.md, "Log events").
+
 ## Docker: SQL Server → S3
 
 See [environment.md](environment.md#docker).

@@ -10,7 +10,7 @@ use a product correctly: which parameters exist, which options fit together, and
 
 | Product | Skill | What it does | Status |
 |---|---|---|---|
-| [FastBCP](https://fastbcp-docs.arpe.io) | [`fastbcp`](plugins/fastbcp/skills/fastbcp/SKILL.md) | Builds, explains and troubleshoots FastBCP commands: parallel bulk export from SQL Server, PostgreSQL, Oracle, MySQL, IBM Db2 and more, or straight from SQL Server backups (`.bak` and `.trn`: full, differential and log backups, encrypted ones included, a table at a point in time) and Oracle RMAN backup sets (full and incremental) without restoring them, to CSV / Parquet / JSON / Excel, locally or to S3, Azure, GCS, OneLake, with passwords as secret references | Available |
+| [FastBCP](https://fastbcp-docs.arpe.io) | [`fastbcp`](plugins/fastbcp/skills/fastbcp/SKILL.md) | Builds, explains and troubleshoots FastBCP commands: parallel bulk export from SQL Server, PostgreSQL, Oracle, MySQL, IBM Db2, IBM Informix and more, or straight from SQL Server backups (`.bak` and `.trn`: full, differential and log backups, encrypted ones included, a table at a point in time) and Oracle RMAN backup sets (full and incremental) without restoring them, to CSV / Parquet / JSON / Excel, locally or to S3, Azure, GCS, OneLake, with passwords as secret references | Available |
 | [FastTransfer](https://fasttransfer-docs.arpe.io) | [`fasttransfer`](plugins/fasttransfer/skills/fasttransfer/SKILL.md) | Builds, explains and troubleshoots FastTransfer commands: parallel bulk transfer between SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2, DuckDB, natively or through the bundled arpe.io ADBC drivers, SQL Server backups (a table at a point in time included) and Oracle RMAN backups read without restoring them, CSV / Parquet / JSON file imports, target table creation, and passwords as secret references | Available |
 | [MigratorXpress](https://migratorxpress-docs.arpe.io) | [`migratorxpress`](plugins/migratorxpress/skills/migratorxpress/SKILL.md) | Builds, explains and troubleshoots MigratorXpress migrations: credentials file, task lists, resume, schema and table selection, Oracle / PostgreSQL / SQL Server / Netezza → SQL Server or PostgreSQL | Available |
 | [LakeXpress](https://lakexpress-docs.arpe.io) | [`lakexpress`](plugins/lakexpress/skills/lakexpress/SKILL.md) | Builds, explains and troubleshoots LakeXpress pipelines: credentials file, sync configurations, incremental syncs, resume; Oracle / PostgreSQL / SQL Server / MySQL / MariaDB / SAP HANA / Teradata / Db2 / Netezza → Parquet on local disk, S3, GCS, Azure, OneLake → Snowflake, Databricks, Fabric, BigQuery, Redshift, MotherDuck, Glue, DuckLake | Available |
@@ -101,7 +101,7 @@ and to confirm against the official docs when the installed product is newer.
 
 | Skill | Product version |
 |---|---|
-| `fastbcp` | FastBCP 1.8.1 |
+| `fastbcp` | FastBCP 1.9.0 |
 | `fasttransfer` | FastTransfer 1.2.0 |
 | `migratorxpress` | MigratorXpress 0.8.0 |
 | `lakexpress` | LakeXpress 0.7.1 |

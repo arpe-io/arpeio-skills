@@ -128,6 +128,7 @@ Certificate password of an encrypted SQL Server backup:
 - `oraodp`: a secret holding both `'` and `"` cannot be written in the connection string; FastBCP stops and names the
   reference.
 - Db2 through `odbc`: a password holding one of `; = ! @ { } ( ) , ? * [ ]` cannot be given by reference: use `adbc_db2`.
+  The same holds for Informix through IBM's ODBC driver: use `adbc_informix` (1.9+).
 - `adbc_*`: a password ending with a space fails in `Password=`: use a `uri=`.
 - `wincred` and the KeePass `useraccount` key: Windows only.
 - Before 1.8.1 there is no secret reference: `{secret:...}` is sent to the database **as the password itself** and the

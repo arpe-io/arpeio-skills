@@ -12,14 +12,15 @@
 | `mysql` | MySQL / MariaDB | |
 | `oraodp` | Oracle (ODP.NET) | |
 | `adbc_oracle` | Oracle via ADBC FastDriver | Parquet only, x64 only |
-| `hana` | SAP HANA | |
+| `hana` | SAP HANA | Parquet: `SMALLDECIMAL` and `DECIMAL` without precision are written as `decimal(38,18)` since 1.9 (whole numbers, decimals lost, up to 1.8.x); a true `DECIMAL(p,0)` keeps its type. `Random` works since 1.9 |
 | `teradata` | Teradata | |
 | `adbc_teradata` (1.4+) | Teradata via ADBC (embedded ArpeTeradata driver); the TLS logon needs no Teradata client software | Parquet only, x64 only; no `--trusted` |
 | `nzsql` | IBM Netezza | |
 | `adbc_netezza` | Netezza / IBM NPS via ADBC (embedded driver, no NZdotNET, works with IBM Cloud NPS) | Parquet only, x64 only |
 | `adbc_db2` (1.7+) | IBM Db2 via ADBC (embedded ArpeDb2 driver, Db2's native protocol, no IBM client software) | Parquet only, x64 only; `--database` required; no `--trusted`. See [IBM Db2](#ibm-db2-adbc_db2-17) |
+| `adbc_informix` (1.9+) | IBM Informix via ADBC (embedded ArpeInformix driver, DRDA, no Informix client software) | Parquet only, x64 only; `--database` required; no `--trusted`; `--server` is the **DRDA** listener (port `9089` by default). See [IBM Informix](#ibm-informix-adbc_informix-19) |
 | `clickhouse` | ClickHouse | |
-| `odbc` | Any ODBC source (e.g. Db2 with IBM's ODBC / CLI driver: for Db2 to Parquet, prefer `adbc_db2`, 1.7+; keep `odbc` for other formats or Db2 for z/OS) | Needs `--dsn` or `--sourceconnectstring`, and the ODBC driver installed |
+| `odbc` | Any ODBC source (e.g. Db2 or Informix with IBM's ODBC / CLI driver: for Parquet, prefer `adbc_db2`, 1.7+, or `adbc_informix`, 1.9+; keep `odbc` for other formats or Db2 for z/OS) | Needs `--dsn` or `--sourceconnectstring`, and the ODBC driver installed |
 | `oledb` | Any OLE DB source | Windows only. Needs `--provider` (e.g. `MSOLEDBSQL`, `NZOLEDB`, `OraOLEDB.Oracle`) |
 | `backup_mssql` (1.5+) | SQL Server full and, since 1.6.7, differential backup files (`.bak`), and since 1.7.5 log backups (`.trn`), read without restoring them and without a SQL Server instance (embedded ArpeMSBackup ADBC driver) | Parquet only, x64 only; no database credentials (`--user` / `--password` name the certificate key of an encrypted backup, 1.6.6+). See below |
 | `backup_rman` (1.6.0+) | Oracle RMAN backup sets, full and, since 1.6.8, incremental, read without restoring them and without an Oracle instance (embedded ArpeOraBackup ADBC driver) | Parquet only, x64 only; no credentials. See below |
@@ -33,7 +34,7 @@ Since 1.7, the values of `--connectiontype` (and of `--parallelmethod`, `--parqu
 `--connectiontype MSSQL` is `mssql`. Generate the spelling of the table anyway, as older versions need it.
 
 Embedded drivers (nothing to install): ClickHouse, DuckDB, SQL Server, MySQL, Netezza, Oracle,
-PostgreSQL, SAP HANA, Teradata, and Db2 through `adbc_db2` (1.7+). Any other database goes through `odbc` /
+PostgreSQL, SAP HANA, Teradata, Db2 through `adbc_db2` (1.7+), and Informix through `adbc_informix` (1.9+). Any other database goes through `odbc` /
 `oledb` with its own driver.
 
 ### Platform support
@@ -49,9 +50,9 @@ PostgreSQL, SAP HANA, Teradata, and Db2 through `adbc_db2` (1.7+). Any other dat
 
 | Long | Short | Notes |
 |---|---|---|
-| `--server` | `-S` | Required unless `--sourceconnectstring` is used. Formats: `host`, `host:port`, `host,port`, `host\instance`, Oracle Easy Connect `host:1521/service`, or an Oracle TNS alias. With `adbc_db2`: `host[:port]`, port `50000` by default. With `backup_mssql`: the directory of the backups; with `backup_rman`: the directory of the backup pieces |
-| `--database` | `-I` | Optional (engine dependent); **required** with `adbc_db2` (the Db2 database name). Not `-d`, which is the CSV delimiter. With `backup_mssql`: the backup file names, a pattern or a `;` list; with `backup_rman`: the piece names, paths or patterns, `;` separated, `**` for subdirectories (1.6.8+) |
-| `--trusted` | `-A` | Windows / Kerberos integrated auth, if the RDBMS supports it (not with `adbc_teradata` or `adbc_db2`) |
+| `--server` | `-S` | Required unless `--sourceconnectstring` is used. Formats: `host`, `host:port`, `host,port`, `host\instance`, Oracle Easy Connect `host:1521/service`, or an Oracle TNS alias. With `adbc_db2`: `host[:port]`, port `50000` by default. With `adbc_informix`: `host[:port]` of the DRDA listener, port `9089` by default. With `backup_mssql`: the directory of the backups; with `backup_rman`: the directory of the backup pieces |
+| `--database` | `-I` | Optional (engine dependent); **required** with `adbc_db2` and `adbc_informix` (the database name). Not `-d`, which is the CSV delimiter. With `backup_mssql`: the backup file names, a pattern or a `;` list; with `backup_rman`: the piece names, paths or patterns, `;` separated, `**` for subdirectories (1.6.8+) |
+| `--trusted` | `-A` | Windows / Kerberos integrated auth, if the RDBMS supports it (not with `adbc_teradata`, `adbc_db2` or `adbc_informix`) |
 | `--user` | `-U` | |
 | `--password` | `-X` | Masked in FastBCP logs |
 | `--sourceconnectstring` | `-g` | Full connection string, in double quotes. Overrides every other connection parameter. Works with any connection type |
@@ -139,12 +140,12 @@ never falls back. Set it only when the user asks for such a policy.
 - `adbc_mssql` with `pqc` / `cnsa2` uses strict encryption (SQL Server 2022+, Azure SQL, Fabric) and verifies the
   certificate: `ServerCertificate=<ca.pem>` for a private CA, `HostNameInCertificate=<name>` for another host name.
 - Other drivers: a profile encrypts, it does not check who the server is; add `SSL Mode=verify-full`.
-- Oracle and Db2: give the TLS port (often `2484` and `50001`). Oracle: not with
+- Oracle and Db2: give the TLS port (often `2484` and `50001`); Informix (1.9+): the port of its `drsocssl` listener. Oracle: not with
   `FASTBCP_ADBC_ENCRYPTION=requested` or `required`.
 
 ### ADBC connection strings
 
-With `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata` and `adbc_db2` (1.7+), `--sourceconnectstring` accepts:
+With `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata`, `adbc_db2` (1.7+) and `adbc_informix` (1.9+), `--sourceconnectstring` accepts:
 
 - native ADO.NET-style `Key=Value;` pairs, translated to driver keys. Keys with no equivalent
   (e.g. `Pooling=false`) are dropped with a warning;
@@ -233,17 +234,84 @@ ODBC) to install, the same command on Windows and Linux. Db2 SQL dialect.
 `odbc` with IBM's Db2 ODBC / CLI driver, on a Windows machine whose regional settings use a decimal comma (French,
 German, …): up to 1.6, `DECIMAL` values came out **multiplied by 10^scale**, with no error (`173665.47` →
 `17366547`). Since 1.7, FastBCP adds `Patch2=15` to the connection when it detects IBM's driver on a Db2 server,
-keeping the `Patch2` values given, and logs the resulting list: nothing to change. Other ODBC drivers and
-`adbc_db2` were not affected.
+keeping the `Patch2` values given, and logs the resulting list: nothing to change. **On an Informix server, through
+the same driver, this needs 1.9** (see below). Other ODBC drivers and `adbc_db2` were not affected.
 
-## Db2 and Oracle syntax in `--query` (1.7+)
+## IBM Informix (`adbc_informix`, 1.9+)
+
+`--connectiontype adbc_informix` reads Informix through the embedded **ArpeInformix** ADBC driver (0.3.1 in 1.9.0),
+for the metadata and the data steps. It speaks DRDA, the protocol Informix shares with Db2: **no Informix client
+software** (Client SDK, ODBC, JDBC) to install. Informix 12.10, 14.10 and 15. Informix SQL dialect.
+
+- `--server "host[:port]"` is the server's **DRDA listener** (a `drsoctcp` line in `sqlhosts`), port `9089` by
+  default, **not** the SQLI listener (`onsoctcp`, 9088 by convention), which the driver cannot speak. A server with
+  no DRDA listener needs one added by its DBA.
+- `--database` **required** (the Informix database name), logged or not: a database created without transaction
+  logging is read too. `--user` and `--password`, or a `--sourceconnectstring` (ADO.NET-style keys, or explicit
+  `adbc.arpeinformix.*` keys, which win).
+- `--trusted` is refused: `-C adbc_informix does not support trusted (-A) authentication: give -U and -X`. Without
+  `--database`: `-C adbc_informix needs the database name (-I / --sourcedatabase)`.
+- **TLS** is off by default. It is implicit, on a `drsocssl` listener of its own: give that port and
+  `SSL Mode=verify-full;SSL Root Cert=<ca.pem>` (or `adbc.arpeinformix.sslmode`) in `--sourceconnectstring`.
+  `FASTBCP_SOURCE_STRICT_SECURITY` applies (see "TLS profiles" above).
+- **Parquet only**, Windows x64 and Linux x64 only, like every ADBC connector. For CSV, JSON, Excel…, use `odbc`
+  (see below).
+- Parallel methods: `None`, `Random`, `DataDriven`, `RangeId`, `Ntile`, `Timepartition`. **Not `Physical`**
+  (refused); `DBPartition` falls back to `None` with a warning.
+- `--query` may use Informix's row limits: `SELECT [SKIP n] [FIRST n | LIMIT n] …`. With a parallel method the limit
+  applies to **each chunk**, as `TOP` does on SQL Server: for an exact count, use `None`. `FOR READ ONLY` /
+  `FOR UPDATE` are refused by FastBCP's parser: leave them out.
+- **`INTERVAL` next to a `CLOB`, `BLOB`, `JSON` or `BSON` column**: Informix cuts the `INTERVAL` values of a query that
+  also reads such a column. Since 1.9.0-rc2 (ArpeInformix 0.3.1) the driver runs the query inside one that reads them
+  as text, so they come out whole; the server may then run that query twice (a query that sorts many rows can take
+  twice as long). **1.9.0-rc1** (ArpeInformix 0.2.11) returned such a `YEAR TO MONTH` cut (`1-02` as `1`) with no
+  error: upgrade, or read the interval as text (`TRIM(col::LVARCHAR)`) or in another query.
+- Parquet types: `DECIMAL(p,s)` keeps precision and scale; `DATE` → date; `DATETIME` → timestamp;
+  `INTERVAL YEAR TO MONTH` and `DAY(n) TO DAY` → string (`1-02`); `INTERVAL DAY TO SECOND` → int64 microseconds;
+  `JSON`, `CLOB`, `LVARCHAR` → string; `BSON` → binary.
+- The driver needs the ADBC block of the license file, like the other `adbc_*` (environment.md, "License").
+
+```bash
+./FastBCP \
+  --connectiontype adbc_informix \
+  --server "ifxhost:9089" \
+  --database "stores" \
+  --user "informix" \
+  --password '{secret:file:ifx_reader}' \
+  --sourceschema "informix" \
+  --sourcetable "orders" \
+  --directory "/export/orders" \
+  --fileoutput "orders.parquet" \
+  --parallelmethod RangeId \
+  --distributekeycolumn "order_num" \
+  --paralleldegree 8
+```
+
+### Informix through `odbc` (IBM's Db2 ODBC / CLI driver)
+
+IBM's Db2 ODBC / CLI driver reaches Informix over DRDA too (`Hostname`, `Port` = the DRDA listener, `Database`,
+`Uid`, `Pwd`, `Protocol=TCPIP`; Informix 12.10 may need `Authentication=SERVER`). Since **1.9**, when the driver
+reports an Informix server (`IDS/…`), FastBCP:
+
+- adds `Patch2=15`, as for Db2 (logged). **Up to 1.8.x, `DECIMAL` and `MONEY` came out multiplied by 10^scale on a
+  Windows with a decimal comma, with no error**: add `Patch2=15` to the connection string yourself there;
+- parses the `--query` with its Informix dialect (`SELECT FIRST n`, `SKIP`, `LIMIT`) and writes Informix SQL for the
+  parallel methods. Up to 1.8.x, `Random` and `Ntile` fail on Informix through `odbc`;
+- writes the `--sourceschema` / `--sourcetable` name **unquoted**: the driver connects without `DELIMIDENT`, where
+  `"name"` is a string.
+
+`DATE` columns come out as Parquet **timestamps** through `odbc` (any ODBC source, all versions); `adbc_informix`
+writes dates. For Parquet, prefer `adbc_informix`: no client to install, and about 4x faster in a test on 15M rows.
+
+## Db2, Oracle and Informix syntax in `--query` (1.7+)
 
 FastBCP reads `--query` before sending it to the database. Since 1.7 it reads it with the SQL rules of Db2 and of
-Oracle, so queries the database accepts are no longer refused or changed on the way:
+Oracle, and since 1.9 of Informix, so queries the database accepts are no longer refused or changed on the way:
 
 | Source | Since 1.7 |
 |---|---|
 | Db2 (`adbc_db2`, and `odbc` when the driver reports a Db2 server) | Special registers in several words (`CURRENT DATE`, `CURRENT TIMESTAMP(6)`, `CURRENT SCHEMA`, …) and labeled durations (`CURRENT DATE - 30 DAYS`, `ORDER_DATE + 1 MONTH`) parse. Up to 1.6 these queries failed to parse |
+| Informix (`adbc_informix`, and `odbc` when the driver reports an Informix server; 1.9+) | `SELECT [SKIP n] [FIRST n \| LIMIT n]` parses and is sent as written (the limit applies to each chunk of a parallel method) |
 | Oracle (`oraodp`, `adbc_oracle`, and `odbc` when the driver reports an Oracle server) | `#` is part of a name (`SELECT SID, SERIAL# FROM V$SESSION` keeps `SERIAL#`); a backslash is an ordinary character (`'C:\temp\'` parses, `LIKE 'C:\temp\f1%'` matches what Oracle matches). The `(+)` outer join, `IGNORE NULLS` and `T@DBLINK` keep working |
 
 **Up to 1.6, an Oracle `--query` with `#` or `\` could return other rows, or none, without an error**: the end of the
@@ -431,8 +499,14 @@ What cannot be replayed **fails the export, naming it**:
   log backup that holds its end,
 - a `CREATE`, `DROP` or `ALTER` still open at the end of the log,
 - a table loaded in bulk in the `BULK_LOGGED` recovery model,
-- the log of a database under TDE,
+- the log of a database under TDE: up to 1.8.x always. Since 1.9 (ArpeMSBackup 0.11+), its log backups taken
+  `WITH COMPRESSION`, striped ones included, are read with the [key of the certificate](#encrypted-backups-166), as the
+  full backup; an **uncompressed** TDE log backup is still refused, by name,
 - a log backup `WITH ENCRYPTION` without its key.
+
+Since 1.9 (ArpeMSBackup 0.13.0), the log replay also handles what accelerated database recovery has cleaned (neither
+undone nor reported as a change), pages moved by `REORGANIZE` / `SHRINKFILE` while the log runs, pages the full backup
+stored unformatted, and PAGE-compressed tables.
 
 #### Point in time (1.8.1+)
 
@@ -497,6 +571,34 @@ list in double quotes, as it holds `;`), and no `--server` / `--database`:
   the row (LOB), `TRUNCATE` / `ALTER` / `SWITCH`, log backups that do not follow the backup read.
 - The log backups must be in files of their own. Parallel method `None` only. Never with the log applied
   (`restore_log=true`, `FASTBCP_APPLY_SOURCEDB_LOGS=true`).
+
+#### Log events (1.9+)
+
+To see **what happened** in the log (who deleted, truncated or dropped what, and when) rather than the rows, query
+the driver's virtual tables with `--query`, method `None`. Since 1.9 (ArpeMSBackup 0.11+), with a `WHERE` and the
+summary; the driver of 1.8.1 (ArpeMSBackup 0.10.1) already has `log_events`, without either.
+
+```bash
+./FastBCP \
+  --connectiontype backup_mssql \
+  --server "/var/opt/mssql/backup" \
+  --database "sales_full.bak;sales_log_*.trn" \
+  --query "SELECT * FROM arpemsbackup.log_events WHERE commit_time >= '2026-12-07 08:00:00' AND table_name = 'orders'" \
+  --directory "/export/sales_events" \
+  --fileoutput "events.parquet" \
+  --parallelmethod None
+```
+
+| Table | One row per | Columns |
+|---|---|---|
+| `arpemsbackup.log_events` | delete, truncate or drop read from the log | `action`, `schema_name`, `table_name`, `object_id`, `rows`, `rows_inserted`, `begin_time`, `commit_time`, `commit_lsn`, `before_lsn`, `transaction_name`, `login_sid`, `transaction_id` |
+| `arpemsbackup.log_events_summary` | time bucket × action × table (`adbc.arpemsbackup.events_bucket_seconds` in `--sourceconnectstring`, 60 by default) | `bucket_start`, `action`, `schema_name`, `table_name`, `object_id`, `events`, `rows`, `first_commit_time`, `last_commit_time`, `first_before_lsn`, `last_commit_lsn` |
+
+- The events are streamed: the first rows come before the whole log is read.
+- The `WHERE` is applied by the driver, and only this form is taken: `commit_time` (`=`, `>`, `>=`, `<`, `<=`,
+  `BETWEEN 'a' AND 'b'`), `action`, `schema_name`, `table_name`, `object_id` (`=` or `IN`), joined by `AND`. Anything
+  else is **refused**, not ignored, and so is an `action` that is not an event (`'INSERT'`).
+- Give the full backup and its log backups (`.trn` in `--database`), as for the log replay.
 
 ### Encrypted backups (1.6.6+)
 

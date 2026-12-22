@@ -1,6 +1,6 @@
 ---
 name: fastbcp
-description: Build, fix, explain or run FastBCP command lines. FastBCP (by arpe.io) is a high-performance bulk export tool that reads from SQL Server, PostgreSQL, Oracle, MySQL, SAP HANA, Teradata, Netezza, IBM Db2, ClickHouse, ODBC/OLE DB sources (including arpe.io ADBC drivers) or straight from SQL Server backups (full, differential and log backups, .bak and .trn files, encrypted or TDE ones included; the table as at the end of the log, at a point in time, or only its changes) and Oracle RMAN backup sets (full and incremental) without restoring them, and writes CSV, TSV, Parquet, JSON, BSON, Excel or gzip files to local disk, UNC shares or cloud storage (S3, Azure Blob, ADLS Gen2, GCS, OneLake). Use when the user mentions FastBCP, or wants to bulk export / extract / unload a database table or query to files or to object storage, choose a parallel export method, or troubleshoot a FastBCP run.
+description: Build, fix, explain or run FastBCP command lines. FastBCP (by arpe.io) is a high-performance bulk export tool that reads from SQL Server, PostgreSQL, Oracle, MySQL, SAP HANA, Teradata, Netezza, IBM Db2, IBM Informix, ClickHouse, ODBC/OLE DB sources (including arpe.io ADBC drivers) or straight from SQL Server backups (full, differential and log backups, .bak and .trn files, encrypted or TDE ones included; the table as at the end of the log, at a point in time, or only its changes) and Oracle RMAN backup sets (full and incremental) without restoring them, and writes CSV, TSV, Parquet, JSON, BSON, Excel or gzip files to local disk, UNC shares or cloud storage (S3, Azure Blob, ADLS Gen2, GCS, OneLake). Use when the user mentions FastBCP, or wants to bulk export / extract / unload a database table or query to files or to object storage, choose a parallel export method, or troubleshoot a FastBCP run.
 ---
 
 # FastBCP
@@ -11,7 +11,7 @@ query) → one output file, or one file per parallel chunk / partition.
 Goal: produce **one correct, copy-pasteable command** for the user's OS and shell, built only from
 documented parameters. Never invent hosts, credentials, table or column names, or paths: ask.
 
-Facts below reflect FastBCP **1.8.1**. Detailed references (load only what you need):
+Facts below reflect FastBCP **1.9.0** (out as release candidates 1.9.0-rc1 and rc2 at the time of writing). Detailed references (load only what you need):
 
 | Need | File |
 |---|---|
@@ -32,8 +32,16 @@ https://fastbcp-docs.arpe.io/latest/llms-full.txt (whole documentation in one fi
 When you can run commands, run `./FastBCP --version` (Windows: `.\FastBCP.exe --version`) before
 building a command; otherwise ask for the version when it matters (a rejected flag, an unexpected error).
 
-- **1.8** → use this skill as is.
-- **1.7** → recommend **1.8.1**. Secret references (before, `{secret:…}` is sent as the password itself), `ASOF(…)` on a
+- **1.9** → use this skill as is. On **1.9.0-rc1**, an Informix `INTERVAL` read in the same query as a `CLOB`, `BLOB`,
+  `JSON` or `BSON` column can come out cut without an error: recommend rc2 or later (connections.md, "IBM Informix").
+- **1.8** (1.8.1, or a 1.8.2 release candidate) → recommend **1.9.0**. `adbc_informix` (IBM Informix to Parquet, no
+  client) and Informix through `odbc` (`Patch2=15`, Informix SQL, `SELECT FIRST n`) need 1.9. **Up to 1.8.x, without an
+  error**: `Random` / `RangeId` leave out the rows with a NULL key (and `Random` those with a negative key); SAP HANA
+  `SMALLDECIMAL` and `DECIMAL` without precision lose their decimals; Informix `DECIMAL` through IBM's ODBC driver is
+  multiplied by 10^scale on a decimal-comma Windows. Also fixed in 1.9: `Ntile` on MySQL, Oracle table aliases with a
+  parallel method, Oracle `Physical` on subpartitioned / index-organized / clustered / empty tables, compressed TDE log
+  backups, and a crafted YAML `--config` crashing the process (troubleshooting.md, version notes).
+- **1.7** → recommend **1.9.0** (the points of 1.8 above apply too). Secret references (before, `{secret:…}` is sent as the password itself), `ASOF(…)` on a
   SQL Server backup, the TLS profiles and GeoParquet 2.0 need **1.8.1**. Up to 1.7.5, some literals of a `--query`
   were altered, and two `DataDriven` values could share a folder and overwrite each other
   (parallelism.md); an unknown key of a YAML `--config` is silently ignored; `--merge true` still merges Parquet.
@@ -78,6 +86,9 @@ building a command; otherwise ask for the version when it matters (a rejected fl
 1. **Source** – engine → `--connectiontype`; server, database, auth (`--trusted`, `--user`/`--password`,
    or `--sourceconnectstring`). See connections.md. IBM Db2 to Parquet (1.7+): `adbc_db2`,
    `--server "host[:port]"` (port 50000 by default), `--database` required, `--user` / `--password`.
+   IBM Informix to Parquet (1.9+): `adbc_informix`, `--server "host[:port]"` of the server's **DRDA** listener (port
+   9089 by default, not the SQLI one), `--database` required, `--user` / `--password`; other formats: `odbc` with IBM's
+   Db2 ODBC / CLI driver.
    A SQL Server `.bak` file (1.5+): `backup_mssql`, `--server` = backup directory, `--database` = backup file, pattern or `;` list, no credentials; a full backup
    and its differential (1.6.7+): name both, or a pattern matching them; its log backups (1.7.5+): add the `.trn`
    files, `"sales_full.bak;sales_log_*.trn"`, for the table at the end of the last one, or at a point in time with
@@ -118,10 +129,12 @@ Size the table in **cells** (rows × columns, from catalog statistics); count wi
 | No usable key, SQL Server / PostgreSQL / Oracle / Netezza (1.4+) | `Physical` | – |
 | Date column, want `year=…/month=…` folders | `Timepartition` | `"(col, year, month)"` |
 | One file per business value, an expression like `YEAR(col)`, or incremental extracts | `DataDriven` (+ optional `--datadrivenquery`) | column or expression |
-| Engine without `Physical` (Teradata, MySQL, HANA, ClickHouse, Db2, ODBC/OLE DB) and no good key | `DataDriven` on a business column | column |
+| Engine without `Physical` (Teradata, MySQL, HANA, ClickHouse, Db2, Informix, ODBC/OLE DB) and no good key | `DataDriven` on a business column | column |
 | SQL Server backup file (`backup_mssql`, 1.5+) or Oracle RMAN backup (`backup_rman`, 1.6.0+), any size worth splitting | `Physical` (resolves to `Pages`); only `None` and `Physical` are allowed | – |
 
-Don't recommend `Random` unless asked (kept for compatibility and benchmarks; often the slowest). `Ctid`, `Rowid`,
+`Random` and `RangeId` need an **integer** key; up to 1.8.x they leave out the rows whose key is NULL (since 1.9 these
+go to the first chunk). A `--query` with `CONNECT BY`, `QUALIFY` or `WINDOW` must use `None`: the parallel methods drop
+these clauses (issue #496). Don't recommend `Random` unless asked (kept for compatibility and benchmarks; often the slowest). `Ctid`, `Rowid`,
 `Physloc` and `NZDataSlice` are **deprecated** in 1.4: write `Physical`, which picks the same strategy
 from the connection type (only on 1.3 and older use the engine name). On SQL Server, `Physical` is
 rarely the fastest: prefer `RangeId`/`Ntile` on a good clustered key. Details: parallelism.md.
@@ -133,7 +146,7 @@ capped at core count; `-N` = cores/N) and decide on `--merge` (see parallelism.m
 
 - **Use long flags only.** Short flags are inconsistent across doc pages (e.g. `-d` is the CSV
   delimiter, not the database; database is `-I`). Long flags are unambiguous.
-- **ADBC connectors** (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata`, `adbc_db2`, `backup_mssql`, `backup_rman`) write **Parquet only**
+- **ADBC connectors** (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata`, `adbc_db2`, `adbc_informix`, `backup_mssql`, `backup_rman`) write **Parquet only**
   and run on Windows/Linux **x64 only**. If the user wants CSV with ADBC, explain and propose the
   non-ADBC connector.
 - **Merge** (`--merge true`) works for CSV, TSV, BSON and binary only, not gzip, and **not for cloud destinations**.
@@ -147,12 +160,16 @@ capped at core count; `-N` = cores/N) and decide on `--merge` (see parallelism.m
   with a warning when the table is not partitioned (Db2: not range partitioned, or Db2 for i).
 - `Physical` (and the deprecated `Physloc`, `Rowid`, `Ctid`) needs `--sourceschema` + `--sourcetable`
   and no key column; a `--query` may only add a simple `WHERE`. It fails on `odbc`, `oledb`, `mysql`,
-  `clickhouse`, `hana`, `teradata`, `adbc_teradata` and `adbc_db2`.
-- `adbc_teradata` and `adbc_db2` refuse `--trusted`: use `--user`/`--password` (or a connection string).
+  `clickhouse`, `hana`, `teradata`, `adbc_teradata`, `adbc_db2` and `adbc_informix`.
+- `adbc_teradata`, `adbc_db2` and `adbc_informix` refuse `--trusted`: use `--user`/`--password` (or a connection string).
   `adbc_db2` targets Db2 for LUW; Db2 for i works for queries; Db2 for z/OS is not supported (use `odbc`).
+- `adbc_informix` (1.9+): `--server` is the **DRDA** listener (`drsoctcp`, 9089 by default), never the SQLI port
+  (9088); `--database` required; `DBPartition` falls back to `None`. A `SELECT FIRST n` / `LIMIT n` in the `--query`
+  applies to each chunk of a parallel method.
 - `backup_mssql`: no database credentials; a striped backup needs every stripe (pattern or `;` list);
   `--query` only as `SELECT * | columns FROM [schema.]table`, no `WHERE`, with an optional final `ASOF(…)`
-  (1.8.1+). A TDE or encrypted backup needs
+  (1.8.1+); the exception is the log events, `SELECT * FROM arpemsbackup.log_events [WHERE …]` (the `WHERE` and
+  `log_events_summary` 1.9+, in a narrow form: connections.md, "Log events"). A TDE or encrypted backup needs
   the private key of the certificate (1.6.6+): never guess the key file or its password, ask.
 - `backup_mssql` (1.6.7+) reads the **latest version** the files hold, the whole table; with log backups (1.7.5+),
   as it is at the end of the last one. A pattern such as `"*"` also applies the `.trn` files it matches: write
