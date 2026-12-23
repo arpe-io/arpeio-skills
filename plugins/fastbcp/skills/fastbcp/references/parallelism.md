@@ -26,10 +26,10 @@ or **returned other rows**. Check older exports whose query holds such a literal
 | Method | Key column | Sources | How it splits |
 |---|---|---|---|
 | `None` | – | any | No parallelism |
-| `Random` | integer/bigint with at least as many distinct values as the degree | any | Modulo-style split on the key. Kept for compatibility and benchmarks; often the slowest, don't recommend it |
+| `Random` | integer column or expression, with at least as many distinct values as the degree | any | Modulo-style split on the key (`ABS(key % n)`, `ABS(MOD(key, n))` on HANA and Informix). Kept for compatibility and benchmarks; often the slowest, don't recommend it |
 | `DataDriven` | column or expression | any | One chunk per distinct value, or per value returned by `--datadrivenquery`. Values beyond the degree are queued |
-| `RangeId` | numeric | any | Ranges between MIN and MAX of the key |
-| `Ntile` | sortable; not necessarily unique | any | Evenly sized buckets (NTILE) on the key |
+| `RangeId` | integer | any | Ranges between MIN and MAX of the key |
+| `Ntile` | sortable; not necessarily unique | any (MySQL since 1.9) | Evenly sized buckets (NTILE) on the key |
 | `Timepartition` | `"(datecol, year)"`, `"(datecol, year, month)"`, `"(datecol, year, month, day)"`, `"(datecol, year, week)"` | any | One chunk per time period, biggest periods first (1.4+); writes `year=/month=/day=` style output. Rows with a `NULL` date go to a `<col>=NULL` directory (1.4+) |
 | `Physical` (1.4+) | – | see below | Physical row location of the source engine; strategy picked from the connection type. The only parallel method for `backup_mssql` (1.5+) |
 | `DBPartition` (1.3+) | – | `mssql`, `adbc_mssql`, `pgsql`, `pgcopy`, `adbc_pgsql`, `oraodp`, `adbc_oracle`, `mysql`, `teradata`, `adbc_teradata`, `adbc_db2` (1.7+, Db2 for LUW) | One extraction per native partition/subpartition (Teradata: PPI; Db2: one range predicate per visible data partition), largest first. Reads a table: `--query` and `--fileinput` are refused. Falls back to `None` with a warning when the table is not partitioned, has one partition, or the source is unsupported |
@@ -44,6 +44,19 @@ Db2 reads only that partition (no scan of the whole table per thread, no key col
 queries (attached and not yet validated, being detached) are skipped. A table that is not range partitioned, and
 Db2 for i, fall back to `None` with a warning. The layout follows `FASTBCP_DBPARTITION_TARGET_MODE`, as for the
 other sources.
+`adbc_informix` (1.9+) supports `None`, `Random`, `DataDriven`, `RangeId`, `Ntile` and `Timepartition`; `Physical` is
+refused and `DBPartition` falls back to `None` with a warning. The same SQL is written for an `odbc` source whose driver
+reports an Informix server (1.9+; up to 1.8.x, `Random` and `Ntile` fail there). A `SELECT FIRST n` / `LIMIT n` in the
+`--query` applies to each chunk.
+
+### Random and RangeId keys (1.9)
+
+- The key must be an **integer** column or expression. Since 1.9, a key with a fractional part logs a warning: both
+  methods split on whole numbers, so rows between two integers can fall in no chunk. Use `Ntile` on such a key.
+- Since 1.9, rows with a **NULL key go to the first chunk** (`OR key IS NULL`), and `Random` keeps rows with a
+  **negative key** (`ABS(…)`). **Up to 1.8.x both were silently left out of the export**: if the key column is
+  nullable, or `Random` ran on negative keys, count the rows of older exports.
+- `Random` works on SAP HANA since 1.9 (`MOD()`; HANA has no `%`).
 
 ### Physical (1.4+)
 
@@ -59,7 +72,10 @@ other sources.
 - Needs `--sourceschema` and `--sourcetable`; a `--query` may add a simple `WHERE` filter.
   `--distributekeycolumn` is not used.
 - Any other connection type stops with an error: `mysql`, `clickhouse`, `hana`, `teradata`,
-  `adbc_teradata`, `adbc_db2`, and `odbc`/`oledb` (FastBCP can't tell the engine behind them: use a native type).
+  `adbc_teradata`, `adbc_db2`, `adbc_informix`, and `odbc`/`oledb` (FastBCP can't tell the engine behind them: use a
+  native type).
+- Oracle (`Rowid`): since 1.9, subpartitioned tables, index-organized tables, clustered tables and empty tables without
+  extent are read. Up to 1.8.x `Physical` found 0 chunks on them and failed: use `Ntile` or `RangeId` there.
 - The log shows the resolved strategy, e.g. `Distribute Method : Physical (Ctid)`.
 - `backup_mssql` and `backup_rman` accept only `None` and `Physical`: there is no SQL engine behind a backup file to
   compute ranges, partitions or keys. Any other method stops with
@@ -80,7 +96,7 @@ From the arpe.io guide "Choosing the right FastBCP parallel method" (1.4). Size 
 tables with wide values (`NVARCHAR(MAX)`, `XML`, `VARBINARY`, LOBs) as one size class larger.
 
 1. **Connection type first**: for Parquet, prefer an `adbc_*` type where one exists (`adbc_mssql`,
-   `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata`, `adbc_db2` 1.7+).
+   `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_teradata`, `adbc_db2` 1.7+, `adbc_informix` 1.9+).
 2. **Hive layout required?** Then the layout decides: `DBPartition` with
    `FASTBCP_DBPARTITION_TARGET_MODE=HIVE` mirrors the native partitions; `Timepartition` writes
    `year=…/month=…` folders.
@@ -111,6 +127,10 @@ tables with wide values (`NVARCHAR(MAX)`, `XML`, `VARBINARY`, LOBs) as one size 
   about 50 ms per value with 2, 4 or 8 workers, 14 to 25 ms with one. More workers help with few, large values.
 - Before 1.4, a source `WHERE` containing `OR` could export extra rows with any parallel method (the
   added predicate was not parenthesized). Add parentheses yourself on older versions.
+- **A `--query` with `CONNECT BY` / `START WITH` (Oracle), `QUALIFY` (Teradata) or a `WINDOW` clause: use `None`.** Every
+  parallel method rewrites the query to add its filter, and drops these clauses, up to 1.9 at least (issue #496): `CONNECT BY` and `QUALIFY` then export **other rows with no error**, and `WINDOW` fails.
+- Oracle: a `--query` with a table alias works with the parallel methods since 1.9 (`AS` is no longer written before
+  the alias, which Oracle refuses).
 
 ### DataDriven output layout
 

@@ -7,10 +7,10 @@ existing scripts.
 
 | Long | Short | Value |
 |---|---|---|
-| `--connectiontype` | `-C` | `mssql` (default), `adbc_mssql`, `pgsql`, `pgcopy`, `adbc_pgsql`, `mysql`, `oraodp`, `adbc_oracle`, `hana`, `teradata`, `adbc_teradata`, `nzsql`, `adbc_netezza`, `adbc_db2` (1.7+), `clickhouse`, `odbc`, `oledb`, `backup_mssql` (1.5+), `backup_rman` (1.6.0+). `hanaexport` removed in 1.7: use `hana` |
-| `--server` | `-S` | `host`, `host:port` (there is no `--port`), `host,port`, `host\instance`, `host:1521/service`, TNS alias. `adbc_db2`: `host[:port]`, port `50000` by default. `backup_mssql`: the directory holding the backups. `backup_rman`: the directory of the backup pieces |
-| `--database` | `-I` | database name; required with `adbc_db2`. `backup_mssql`: the backup file, a pattern (`tpch_*.bak`) or a list separated by `;` (stripes; a full backup and its differential, 1.6.7+). `backup_rman`: the piece names, paths or patterns, `;` separated (`"full_*;ctl_*"`); 1.6.8+: relative to `--server` or absolute, `**` for any number of subdirectories (`"l0/*;l1/**"`), the whole incremental chain |
-| `--trusted` | `-A` | switch: integrated auth. Refused by `adbc_teradata` and `adbc_db2` |
+| `--connectiontype` | `-C` | `mssql` (default), `adbc_mssql`, `pgsql`, `pgcopy`, `adbc_pgsql`, `mysql`, `oraodp`, `adbc_oracle`, `hana`, `teradata`, `adbc_teradata`, `nzsql`, `adbc_netezza`, `adbc_db2` (1.7+), `adbc_informix` (1.9+), `clickhouse`, `odbc`, `oledb`, `backup_mssql` (1.5+), `backup_rman` (1.6.0+). `hanaexport` removed in 1.7: use `hana` |
+| `--server` | `-S` | `host`, `host:port` (there is no `--port`), `host,port`, `host\instance`, `host:1521/service`, TNS alias. `adbc_db2`: `host[:port]`, port `50000` by default. `adbc_informix`: `host[:port]` of the DRDA listener, port `9089` by default. `backup_mssql`: the directory holding the backups. `backup_rman`: the directory of the backup pieces |
+| `--database` | `-I` | database name; required with `adbc_db2` and `adbc_informix`. `backup_mssql`: the backup file, a pattern (`tpch_*.bak`) or a list separated by `;` (stripes; a full backup and its differential, 1.6.7+). `backup_rman`: the piece names, paths or patterns, `;` separated (`"full_*;ctl_*"`); 1.6.8+: relative to `--server` or absolute, `**` for any number of subdirectories (`"l0/*;l1/**"`), the whole incremental chain |
+| `--trusted` | `-A` | switch: integrated auth. Refused by `adbc_teradata`, `adbc_db2` and `adbc_informix` |
 | `--user` (alias `--sourceuser`) | `-U` | user name. With `backup_mssql` (1.6.6+): the file of the certificate's private key of an encrypted backup |
 | `--password` (alias `--sourcepassword`) | `-X` | password. With `backup_mssql` (1.6.6+): the password of that key, if any. 1.8.1+: also a secret reference, `'{secret:<store>:<path>}'` ([secrets.md](secrets.md)) |
 | `--sourceconnectstring` | `-g` | full connection string (overrides the above). 1.8.1+: the value of a key can be a secret reference |

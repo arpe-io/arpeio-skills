@@ -11,7 +11,7 @@
     {
       "name": "fastbcp",
       "source": "./plugins/fastbcp",
-      "description": "Build, explain and troubleshoot FastBCP commands: parallel bulk export from SQL Server, PostgreSQL, Oracle, MySQL, IBM Db2 and more, or straight from SQL Server backups (.bak and .trn: full, differential and log backups, encrypted ones included, a table at a point in time) and Oracle RMAN backup sets (full and incremental) without restoring them, to CSV/Parquet/JSON/Excel, locally or to S3, Azure, GCS and OneLake, with passwords as secret references (Windows Credential Manager, KeePass, systemd, Docker and Kubernetes secrets).",
+      "description": "Build, explain and troubleshoot FastBCP commands: parallel bulk export from SQL Server, PostgreSQL, Oracle, MySQL, IBM Db2, IBM Informix and more, or straight from SQL Server backups (.bak and .trn: full, differential and log backups, encrypted ones included, a table at a point in time) and Oracle RMAN backup sets (full and incremental) without restoring them, to CSV/Parquet/JSON/Excel, locally or to S3, Azure, GCS and OneLake, with passwords as secret references (Windows Credential Manager, KeePass, systemd, Docker and Kubernetes secrets).",
       "category": "data",
       "keywords": [
         "fastbcp",

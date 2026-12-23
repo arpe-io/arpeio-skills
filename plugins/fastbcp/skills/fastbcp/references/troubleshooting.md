@@ -3,7 +3,8 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel Debug` and a recognisable `--runid`.
-2. Check `--version` against the features used. `{secret:…}` references, `ASOF(…)`, `FASTBCP_SOURCE_STRICT_SECURITY` and `FASTBCP_GEOPARQUET_VERSION` need 1.8.1; `adbc_db2` and case-insensitive values need 1.7; `backup_mssql` needs 1.5, differential backups 1.6.7, log backups (`.trn`) and paths in its `--database` 1.7.5, `adbc.arpemsbackup.restore_log` 1.7.4 and `adbc.arpemsbackup.read_mode` 1.7.3; `Physical`, `adbc_teradata`
+2. Check `--version` against the features used. `adbc_informix`, Informix through `odbc`, and the `WHERE` of
+   `arpemsbackup.log_events` need 1.9; `{secret:…}` references, `ASOF(…)`, `FASTBCP_SOURCE_STRICT_SECURITY` and `FASTBCP_GEOPARQUET_VERSION` need 1.8.1; `adbc_db2` and case-insensitive values need 1.7; `backup_mssql` needs 1.5, differential backups 1.6.7, log backups (`.trn`) and paths in its `--database` 1.7.5, `adbc.arpemsbackup.restore_log` 1.7.4 and `adbc.arpemsbackup.read_mode` 1.7.3; `Physical`, `adbc_teradata`
    and `FASTBCP_TTU_PATH` need 1.4; `DBPartition`, `adbc_oracle`, `adbc_netezza`, `FASTBCP_DBPARTITION_TARGET_MODE` and
    `AZURE_STORAGE_SAS_URL` need 1.3.
 3. Test the connection with a tiny query, e.g. `--query "SELECT 1 AS x"` with method `None`.
@@ -40,6 +41,12 @@
 | `-d` used for the database | `-d` is the CSV delimiter. Database is `--database` (`-I`) |
 | `Timepartition` key rejected | Use the format `"(datecol, year, month)"`, with parentheses and the column first |
 | `Random` gives few or unbalanced chunks | The key must be integer/bigint with at least as many distinct values as the degree. Prefer `Ntile` |
+| `Random` or `RangeId` export has fewer rows than the table (1.8.x and older) | Rows with a NULL key, and with `Random` a negative key, were left out without an error. Upgrade to 1.9 (they go to the first chunk), or use `Ntile` |
+| Warning that the `Random` / `RangeId` key has a fractional part (1.9+) | Both split on whole numbers, so some rows can fall in no chunk. Use an integer key, or `Ntile` |
+| `Ntile` fails on MySQL (1.8.x and older) | Fixed in 1.9. Use `RangeId` or `DataDriven` on older versions |
+| Oracle `Physical` finds 0 chunks and fails on a subpartitioned, index-organized, clustered or empty table (1.8.x and older) | Fixed in 1.9. On older versions use `Ntile` or `RangeId` |
+| An Oracle `--query` with a table alias fails with a parallel method (1.8.x and older) | `AS` was written before the alias, which Oracle refuses. Fixed in 1.9; before, write the query without aliases or use `None` |
+| A parallel export of a `--query` with `CONNECT BY`, `QUALIFY` or `WINDOW` returns other rows, or fails | The method's rewrite drops these clauses (issue #496, open in 1.9). Use `--parallelmethod None` |
 | `DBPartition` runs single-threaded | The table is not partitioned, has one partition, or the source is unsupported (it falls back to `None` with a warning). `adbc_db2`: the table is not range partitioned, or the server is Db2 for i |
 | `$partition…` expression broken in PowerShell | Escape `$` with a backtick inside double quotes |
 | DB unreachable from Docker with `localhost` | Use `host.docker.internal` or the host IP |
@@ -52,7 +59,7 @@
 | `adbc_pgsql` fails on NUMERIC `NaN` (1.3) | Add `adbc.arpepgsql.numeric_special=null` to `--sourceconnectstring` |
 | NPS 7.x refuses the TLS connection with `adbc_netezza` | Add `tls_min_version=1.0` to the connection string |
 | `adbc_mssql` fails on `SQL_VARIANT` (before 1.4) | Upgrade to 1.4 (ArpeMSSQL 0.7.6 reads it), use `mssql`, or cast the column in a `--query` |
-| `Physical method is not supported for connection type …` | `Physical` works only on SQL Server, PostgreSQL, Oracle and Netezza connection types and on `backup_mssql` / `backup_rman`. Use `Ntile`/`RangeId`/`DataDriven` (or `DBPartition`). Not on `adbc_db2` either: `Ntile`, `RangeId`, `Random` or `DBPartition` |
+| `Physical method is not supported for connection type …` | `Physical` works only on SQL Server, PostgreSQL, Oracle and Netezza connection types and on `backup_mssql` / `backup_rman`. Use `Ntile`/`RangeId`/`DataDriven` (or `DBPartition`). Not on `adbc_db2` either: `Ntile`, `RangeId`, `Random` or `DBPartition`; nor on `adbc_informix` (1.9+): `Ntile`, `RangeId`, `Random`, `DataDriven` or `Timepartition` |
 | `Physical method cannot identify the source engine behind connection type 'odbc'` | Use the native connection type (`mssql`, `pgsql`, `oraodp`, `nzsql`… or `adbc_*`) |
 | `With Physical (…) Method you must define source schema … and source table` | Add `--sourceschema` and `--sourcetable` (1.4 also requires them for `Physloc` and `Rowid`) |
 | `Parallel method Ctid is deprecated …` warning | Replace `Ctid`/`Rowid`/`Physloc`/`NZDataSlice` with `Physical`. If a log parser treats warnings as failures, update the command, not the parser |
@@ -65,6 +72,17 @@
 | `--connectiontype adbc_db2` refused (1.6 and older) | `adbc_db2` needs 1.7. Upgrade, or use `odbc` with IBM's driver |
 | `adbc_db2`: `column … VARCHAR has CCSID 923, which this driver cannot decode` (also 850, 1252, 5348; 1.7.0) | The Db2 database uses a single-byte code page. Upgrade to 1.7.1 (ArpeDb2 0.4.4), which converts these to UTF-8. Another CCSID is still refused, naming the column |
 | `adbc_db2`: `DRDA connect failed: login timed out after 30 s (adbc.arpedb2.login_timeout)` now and then, on a server that answers | The Db2 database is not activated: Db2 shuts it down when its last connection closes, and the next connection waits for it to start again. Have the DBA run `db2 activate db <name>` |
+| `-C adbc_informix does not support trusted (-A) authentication: give -U and -X` / `-C adbc_informix needs the database name (-I / --sourcedatabase)` (1.9+) | Give `--user` and `--password`, and `--database` (the Informix database name) |
+| `--connectiontype adbc_informix` refused (1.8.x and older) | `adbc_informix` needs 1.9. Upgrade, or use `odbc` with IBM's Db2 ODBC / CLI driver (connections.md, "Informix through odbc") |
+| `adbc_informix` cannot connect | Check the port: 9088 is usually the SQLI listener (`onsoctcp`). The driver needs the **DRDA** listener (`drsoctcp` in `sqlhosts`, 9089 by convention); ask the DBA for its port, or to add one |
+| `adbc_informix` TLS connection fails | Informix TLS is implicit, on a `drsocssl` listener of its own: give its port and `SSL Mode=verify-full;SSL Root Cert=<ca.pem>` in `--sourceconnectstring` |
+| An Informix `INTERVAL` comes out cut (`1-02` as `1`) or fails, in a query that also reads a `CLOB`, `BLOB`, `JSON` or `BSON` column (1.9.0-rc1) | Informix cuts it in such a query; ArpeInformix 0.2.11 returned it as is. Upgrade to 1.9.0-rc2 or later (ArpeInformix 0.3.1 reads it whole), or read it as text, `TRIM(col::LVARCHAR)`, or in another query |
+| An Informix query with `INTERVAL` and LOB columns runs twice as long as expected (1.9.0-rc2+) | Expected: the driver wraps the query to read the intervals whole, and the server may run it twice. Export the intervals in a query without the LOB columns if it matters |
+| Informix through `odbc`: `DECIMAL` / `MONEY` multiplied by 10^scale, `Random` or `Ntile` failing, `SELECT FIRST n` refused, or a syntax error on a `--sourcetable` export (1.8.x and older) | Fixed in 1.9 (`Patch2=15`, Informix SQL, unquoted table name). On older versions add `Patch2=15` to the connection string, use `DataDriven` or `RangeId`, and a `--query`; or move to `adbc_informix` (1.9+) |
+| `DATE` columns written as Parquet timestamps through `odbc` | Every ODBC source, every version (kept as is in 1.9). Cast in the reader, or use the native or `adbc_*` type |
+| `arpemsbackup.log_events`: `a WHERE on arpemsbackup.log_events takes commit_time (…), action, schema_name, table_name, object_id (= or IN), joined by AND` | The driver takes only that form, and only actions it reports (deletes, truncates, drops): `action = 'INSERT'` is refused. Simplify the `WHERE`, or filter after the export |
+| `--config` YAML file crashes FastBCP with a stack overflow (1.8.x and older) | A crafted YAML file; CVE-2026-142212 in YamlDotNet. Fixed in 1.9 (refused with an error). Use only trusted config files |
+| SAP HANA `SMALLDECIMAL` or `DECIMAL` without precision written as whole numbers (1.8.x and older) | The decimals were lost without an error. Since 1.9 they are written as `decimal(38,18)`: upgrade and export again (a value with more than ~20 integer digits then fails; digits past the 18th decimal are lost) |
 | `adbc_oracle`: ORA-12650 on a server that requires native network encryption (1.7.0 and older) | The server allows only AES-128 / AES-192 or SHA-384 / SHA-512, which the driver did not offer. Upgrade to 1.7.1 (ArpeOracle 0.4.9) |
 | `adbc_oracle` token or OAuth2 logon refused after an upgrade to 1.7.1 | Since ArpeOracle 0.4.6 (bundled from 1.7.1), `auth_method=token` / `oauth2` refuse TLS that does not verify the server certificate. Use TCPS with a server certificate the client can verify |
 | The `[TDS TIMING]` line of `adbc_mssql` is gone from stderr (1.7.1) | ArpeMSSQL 0.8.4 prints it only with `ARPEIO_ADBC_WRITE_TIMING=1` |
@@ -205,6 +223,19 @@ https://fastbcp-docs.arpe.io/latest/datatypes-conversion/overview
 - **1.6.5**: `backup_mssql` writes the same Parquet as `adbc_mssql` (`geography`, `geometry`, `vector`,
   `time(7)`, `sql_variant` change: check the pipelines reading them); far less memory on wide clustered
   columnstore tables; `json` and `vector(n, float16)` refused; `FASTBCP_UID_STRING_CASING` applies.
+- **1.9.0** (1.9.0-rc1 and rc2 on 2026-12-22): **`adbc_informix`**, IBM Informix 12.10 / 14.10 / 15 through the embedded
+  ArpeInformix driver, no client; Informix through `odbc` gets `Patch2=15` and Informix SQL; `SELECT [SKIP n] [FIRST n |
+  LIMIT n]` parses. Fixed, **without an error before**: `Random` / `RangeId` left out NULL keys (and `Random` negative
+  keys); HANA `SMALLDECIMAL` and `DECIMAL` without precision lost their decimals (now `decimal(38,18)`); Informix
+  `DECIMAL` × 10^scale through `odbc` on a decimal-comma Windows. Also: a warning for a fractional `Random` / `RangeId`
+  key; `Ntile` on MySQL; Oracle aliases in a parallel `--query`; Oracle `Physical` on subpartitioned, index-organized,
+  clustered and empty tables; `arpemsbackup.log_events` with a `WHERE` and `log_events_summary`, compressed TDE log
+  backups and log replay fixes (ArpeMSBackup 0.13.0); YamlDotNet CVE-2026-142212 (crafted `--config`). One OpenSSL
+  (3.5.10) and one mimalloc shared by the drivers. Drivers: ArpeMSSQL 0.8.11, ArpePGSQL 0.6.2, ArpeOracle 0.5.5,
+  ArpeNetezza 0.4.2, ArpeTeradata 0.4.5, ArpeDb2 0.4.10, ArpeInformix 0.3.1 (0.2.11 in rc1), ArpeMSBackup 0.13.0,
+  ArpeOraBackup 0.4.2. Known: `odbc` writes `DATE` as timestamps; parallel methods drop `CONNECT BY` / `QUALIFY` /
+  `WINDOW` (#496).
+- **1.8.2**: release candidates only (`v1.8.2-rc1`, `rc2`), never final; their content is in 1.9.0.
 - **1.8.1** (no 1.7.6 or 1.8.0 release): passwords as `{secret:…}` references; `ASOF(…)`, a table of a SQL Server backup
   at a point in time; TLS profiles of the `adbc_*` types (`FASTBCP_SOURCE_STRICT_SECURITY`); GeoParquet 2.0 as an option.
   **Breaking: `--merge true` refused for Parquet, JSON and XLSX; an unknown key of a YAML `--config` stops the run;
