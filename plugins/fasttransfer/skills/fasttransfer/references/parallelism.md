@@ -34,6 +34,12 @@ every clause it holds (`QUALIFY`, a named `WINDOW`, `CONNECT BY`) when the metho
 `RangeId` and `Random` never match a NULL key (a range or a modulo is not true for NULL): use them on a
 key without NULLs, or use `Ntile` / `DataDriven`.
 
+An Informix source (`adbc_informix`, 1.3+) has no `Physical` and no `DBPartition` (it falls back to
+`None`): use `RangeId` or `Random` on a numeric key, or `RangeId` with `--distributekeycolumn "rowid"`
+when there is none (every table that is not fragmented has a `rowid`; a fragmented one only when created
+`WITH ROWIDS`). `Ntile`, `Timepartition` and `DataDriven` work, but without an index on the column each
+query reads the whole table. With a single CPU virtual processor on the server, expect no gain.
+
 Every method works with the `adbc_*` types (1.0+), within the source lists above. A backup source
 (`backup_mssql`, `backup_rman`, 1.1+) only takes `None` and `Physical`: a backup has no SQL engine to
 run a split query, and any other method stops the run.
@@ -57,7 +63,7 @@ One value for the physical-location split. FastTransfer resolves it from `--sour
   `Set a Source Schema and Source Table when using Physical (Ctid) method even if you define a query`.
   Netezza needs neither.
 - The log shows the resolution: `Distribute Method : Physical resolved to Ctid for source type pgsql`.
-- No `Physical` for MySQL, Teradata, SAP HANA, ClickHouse, Db2, DuckDB, `odbc` and `oledb`: use
+- No `Physical` for MySQL, Teradata, SAP HANA, ClickHouse, Db2, Informix, DuckDB, `odbc` and `oledb`: use
   `DBPartition`, `Ntile`, `RangeId` or `DataDriven`.
 - The engine names still work in 1.0 and log `Parallel method Ctid is deprecated and will be removed in
   2.0 ==> use --parallelmethod Physical`. Keep them in two cases only:

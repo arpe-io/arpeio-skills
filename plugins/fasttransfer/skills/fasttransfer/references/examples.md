@@ -1,6 +1,6 @@
 # FastTransfer – Examples
 
-These are adapted from the official docs and the README shipped with FastTransfer 1.1 and 1.2, with
+These are adapted from the official docs and the README shipped with FastTransfer 1.1 to 1.3, with
 canonical long flags. On 0.18 and older, replace `Physical` with the engine name given in each title.
 Credentials such as `FastUser` / `FastPassword` are doc placeholders. In real commands use trusted auth or,
 on 1.2, secret references (see SKILL.md, "Secrets", and the examples at the end).
@@ -507,6 +507,54 @@ leave it at 10:15 (server local time). The database must be in the FULL recovery
   --loadmode "Create" \
   --parallelmethod "Physical" \
   --degree 8
+```
+
+## Informix → PostgreSQL, RangeId (Linux, 1.3+)
+
+The server's DRDA listener (9089 by default). The target table is created when it does not exist.
+
+```bash
+./FastTransfer \
+  --sourceconnectiontype "adbc_informix" \
+  --sourceserver "ifxserver:9089" \
+  --sourcedatabase "stores" \
+  --sourceuser "FastUser" \
+  --sourcepassword '{secret:env:IFX_PWD}' \
+  --sourceschema "informix" \
+  --sourcetable "orders" \
+  --targetconnectiontype "adbc_pgsql" \
+  --targetserver "pgserver:5432" \
+  --targetdatabase "dwh" \
+  --targetuser "FastUser" \
+  --targetpassword '{secret:env:DWH_PWD}' \
+  --targetschema "public" \
+  --targettable "orders" \
+  --loadmode "Create" \
+  --parallelmethod "RangeId" \
+  --distributekeycolumn "order_num" \
+  --degree 4
+```
+
+## SQL Server backup → SQL Server, the net changes of a table (PowerShell, 1.3+)
+
+The changes committed after an LSN, one row per key, with `__action` (`I`, `U`, `D`). The table needs a
+primary key, and Change Data Capture for `net` on a rowstore table.
+
+```powershell
+.\FastTransfer.exe `
+  --sourceconnectiontype "backup_mssql" `
+  --sourceserver "D:\MSSQLBACKUP" `
+  --sourcedatabase "erp_full.bak;erp_log_*.trn" `
+  --query "SELECT * FROM dbo.orders CHANGES(FROMLSN:0000002E:00000191:0001, MODE:net)" `
+  --targetconnectiontype "adbc_mssql" `
+  --targetserver "sqldwh01" `
+  --targettrusted `
+  --targetdatabase "dwh" `
+  --targetschema "stg" `
+  --targettable "orders_changes" `
+  --loadmode "Create" `
+  --parallelmethod "Physical" `
+  --degree 4
 ```
 
 ## Docker: CSV files → SQL Server

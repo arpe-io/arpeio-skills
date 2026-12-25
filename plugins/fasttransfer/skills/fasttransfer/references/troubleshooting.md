@@ -3,7 +3,8 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel debug` (or `verbose`) and a recognisable `--runid`.
-2. Check `--version`. Secret references (`{secret:...}`) and the `FASTTRANSFER_SECRETS_*` variables need
+2. Check `--version`. `adbc_informix`, `CHANGES(...)`, the `bao` / `keyring` stores and KeePass `#Field`
+   need 1.3; secret references (`{secret:...}`) and the `FASTTRANSFER_SECRETS_*` variables need
    1.2; `ASOF(...)`, the `.trn` log backups applied and the TLS profiles (`FASTTRANSFER_*_STRICT_SECURITY`)
    need 1.1.6; `--loadmode Create`, `--inferdatatype`, the backup sources (`backup_mssql`,
    `backup_rman`) and `FASTTRANSFER_ADBC_SSLMODE` need 1.1; the `adbc_*` types and `Physical` need 1.0;
@@ -64,7 +65,8 @@
 | Database unreachable from Docker with `localhost` | Use `host.docker.internal` or the host IP |
 | `$PARTITION…` broken in PowerShell | Escape `$` with a backtick inside double quotes |
 | Double quotes inside `--query` | Double them: `"select * from ""tpch_10"".orders"` |
-| Wants cloud files (`s3://`, `gs://`…) | Not documented for FastTransfer 1.2. Download the files first |
+| Wants cloud files (`s3://`, `gs://`…) | Not documented for file imports or targets: download the files first. Exception: a SQL Server backup in S3 or Azure, read in place by `backup_mssql` (connections.md) |
+| Linux: `Aborted` with a .NET trace at start, before any log of the transfer | OpenSSL 3 (or ICU) is missing: install `libssl3` and `libicu72` (Debian 12), or use the Docker image |
 | Wants to export to files | That's FastBCP, not FastTransfer |
 
 ## Secret references (1.2+)
@@ -79,6 +81,12 @@
 | `file`: warning that other users can read a secret file | `chmod 600` the file (or `0400` in a Kubernetes secret volume) |
 | Oracle native type (`oraodp`, `orabulk`, `oradirect`) stops naming the reference | The secret holds both `'` and `"`, which their connection string cannot carry. Change the password |
 | Login fails with `{secret:...}` on 1.1 or older | No secret references before 1.2: the reference is sent as the password itself. Upgrade, or use trusted authentication |
+| Login fails for the user `{secret:...}` | `--sourceuser` / `--targetuser` take no reference: put user and password in a connection string |
+| `bao`: "OpenBao refused the token (403 permission denied)" | Wrong or expired token, or no `read` on `<mount>/data/<path>` |
+| `bao`: "no secret …" or "… has no field '…'" | The path is the one of `bao kv get` (mount first, no `data/`); the message lists the fields of the secret |
+| `bao`: "cannot be reached" or a redirect | Check `FASTTRANSFER_SECRETS_BAO_ADDR` (`https://`, the active node or load balancer) and `…_BAO_CACERT` for a private authority |
+| `keyring`: "no keyring entry" for a secret made with `cmdkey` | `keyring` reads what the Rust crate wrote; use `wincred` |
+| After the upgrade to 1.3, "no entry" / "no field" for a KeePass title holding `#` | Add `#Password` at the end of the reference, or use the entry's UUID |
 
 ## ADBC (`adbc_*`, 1.0+)
 
@@ -105,6 +113,9 @@
 | Connection fails with `pqc` or `cnsa2` | The server does not offer TLS 1.3 with ML-KEM, by design. On `adbc_mssql` these profiles use TDS 8.0 strict encryption (SQL Server 2022+, Azure SQL, Fabric) and verify the server certificate: it must chain to a trusted CA, or give `adbc.arpemssql.tls_ca_file`. Use `cnsa1` or `default` for an older server |
 | Warning: a `*_STRICT_SECURITY` variable is ignored | The connection type of that end is native: TLS profiles apply to `adbc_*` types only |
 | Time zone offsets differ from the source (SQL Server `datetimeoffset`, Oracle `TIMESTAMP WITH TIME ZONE`, Teradata) | They arrive as the same instant in UTC (`+00:00`) |
+| `adbc_informix` cannot connect on port 9088 | That is the SQLI listener. Use the DRDA one (`drsoctcp`, 9089 by convention); the DBA may have to add it |
+| Informix target: text shorter than in the source, no error | The database is not ANSI-mode: Informix cuts it. Widen the columns (lengths are in bytes) |
+| Informix target: error -458 (long transaction) | The load fills the logical log. Keep the default commit interval, or lower `adbc.arpeinformix.ingest.commit_interval_rows` |
 | Driver warnings no longer on stderr | They go to FastTransfer's log. Add `arpeio.adbc.warnings_to_stderr=true` to the connection string to also get the raw output |
 | `adbc_db2` source or target: *column … has CCSID 923, which this driver cannot decode* (also 850, 1252, 5348) | The Db2 database uses a single-byte code page. Upgrade to 1.1.1 (ArpeDb2 0.4.4), which converts these four. Another CCSID is still refused |
 | `adbc_db2`: *DRDA connect failed: login timed out after 30 s (adbc.arpedb2.login_timeout)*, now and then, on a server that answers | The database is not activated: Db2 shuts it down when its last connection closes, and the next connection waits for it to start again (seen between two runs, and between FastTransfer's planning connection and the next one). Have the DBA run `db2 activate db <name>` (it stays active until `db2stop` or `db2 deactivate db`) |
@@ -136,7 +147,11 @@
 |---|---|
 | "Source type backup_mssql reads a SQL Server backup file (ArpeMSBackup), which returns Arrow batches: the target must be an ADBC type…" | Use an `adbc_*` target (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`). Nothing ran |
 | "… method is not available with source type backup_…: a backup has no SQL engine to split it" | Only `--parallelmethod None` or `Physical` |
-| `--query` with a `WHERE` or a join refused | A backup source reads `SELECT * FROM [schema.]table` or a column list only (`TOP n` too with `backup_mssql`) |
+| `--query` with a `WHERE`, a join, a function… refused | A backup source reads one table (`SELECT [TOP n] * \| columns FROM … [ASOF(...) \| CHANGES(...)]`); `WHERE` only filters the technical columns of the changes |
+| "The query reads ASOF(…) and CHANGES(…): the table at a point, or its changes between two, not both." | Keep one of the two |
+| "… the source connection string sets …changes…: ask for the changes once." | Keep the `CHANGES` clause or the `changes` option, not both |
+| `CHANGES` on SQL Server stops at the first update | `all` and `net` need Change Data Capture on a rowstore table, turned on before the changes; `deletes_only` does not |
+| `CHANGES`: the changes stop early, no error | The table was dropped or truncated: `adbc.arpemsbackup.changes_on_drop_truncate=refuse` makes the run stop there |
 | An entry of `--sourcedatabase` matches no file | The run stops, naming it. Check the directory in `--sourceserver` and the names or patterns |
 | The run stops naming a backup that cannot be used (a differential without its full backup, a missing stripe or piece, a backup still being written…) | By design, rather than reading older data without saying so; the target is untouched, `Truncate` included. Give the missing files, wait for the backup, or leave it out of `--sourcedatabase`. `FASTTRANSFER_BACKUP_RESTORE_MODE=best_effort` reads the newest usable version and `FASTTRANSFER_BACKUP_RESTORE_POINT=full` the last full (or level 0) backup: both can read older data |
 | Table not found in the backup | The run stops before any pre-load step. Check `--sourceschema` / `--sourcetable` and the files given |
@@ -151,10 +166,10 @@
 | "ASOF(...) is given more than once in the query…" | One point per read |
 | "The query reads ASOF(…) and the source connection string sets …restore_point=…: give the point once." | Keep the `ASOF` clause or the `restore_point` option, not both |
 | A point in time is refused: before the full backup, after the last log backup, or a gap in the log chain | Give the full (or differential) backup and every log backup up to the point. The database must be in the FULL recovery model: a `BULK_LOGGED` bulk load before the point is refused |
-| A point in time is refused naming a table and a transaction | Without accelerated database recovery, a LOB value or a bulk load changed by a transaction still open at the point cannot be rebuilt exactly. Pick another point. The log of a TDE database and In-Memory OLTP tables are not supported |
+| A point in time is refused naming a table and a transaction | Without accelerated database recovery, a LOB value or a bulk load changed by a transaction still open at the point cannot be rebuilt exactly. Pick another point. In-Memory OLTP tables are not supported; uncompressed log backups of a TDE database need 1.3 |
 | Backup source on Linux ARM64 | Not available: Windows x64 and Linux x64 only |
 
-## Known limitations in 1.1 and 1.2
+## Known limitations in 1.1 to 1.3
 
 - **Native `pgcopy` target from a source that is not `pgcopy`**: `timestamptz` can be shifted by the
   server time zone, without an error. 1.1 fixed the fractional seconds and the binary values (`bytea`
@@ -168,8 +183,11 @@
   into a Db2 `BIGINT`, Db2 `DECFLOAT` columns, Teradata `PERIOD` columns, Teradata load speed on large
   tables. Test such tables on a sample and compare the values. (Parallel loads into Db2 at volume failed
   in 1.0, see the ADBC table above; 1.1 commits every 50,000 rows on each stream.)
-- **Parallel `orabulk` loads** can fail with *ORA-00054* (direct path lock on the target table). Lower
-  `--degree`, or use `adbc_oracle` on both ends.
+- **Parallel `orabulk` loads** into a table that is not partitioned can fail with *ORA-00054* (lock on the
+  target table), and leave part of the rows. Use `--parallelmethod None`, or `adbc_oracle` on both ends.
+- **Db2 source with a `--query` and `--loadmode Create`**, in a database without a user temporary table
+  space: a `DATE` is created as `TIMESTAMP` and a load to Db2 fails (to other engines it succeeds with the
+  wrong type). Use `--sourceschema` + `--sourcetable` (parameters.md, "Limits").
 - **No ADBC driver for Linux ARM64**, and no native Db2 type: on Linux ARM64, Db2 goes through `odbc`
   as a source only. The backup sources load into `adbc_*` targets only, so they are not available there
   either.
@@ -282,3 +300,24 @@ The docs were corrected to match these, but older copies (and other sites) may s
   `--mapmethod Name`; log masking hardened. Bundled drivers: ArpeMSSQL 0.8.10, ArpePGSQL 0.5.11,
   ArpeOracle 0.5.3, ArpeNetezza 0.3.16, ArpeDb2 0.4.8, ArpeTeradata 0.4.3, ArpeMSBackup 0.10.0,
   ArpeOraBackup 0.4.1.
+- **1.2.1**: `backup_mssql` (ArpeMSBackup 0.10.1): refused reads and **wrong rows without an error** at
+  points in time fixed (accelerated database recovery, heaps); a `ts:` point stops where `STOPAT` does.
+- **1.2.2**: newer drivers (ArpeMSBackup 0.11.1), OpenSSL 3.5.10; compressed log backups of a TDE
+  database read; a secret in the password of a `uri=` is percent-encoded by FastTransfer (store it as it
+  is). On Windows, `adbc_netezza` `verify-ca` / `verify-full` without a root certificate use the Windows
+  certificate store.
+- **1.2.3**: ArpeMSBackup 0.12.0: private keys in memory (`certificate_data`), a password per key.
+  **Behaviour change**: a `;` in the `--sourcepassword` of an encrypted backup separates passwords.
+- **1.2.4**: ArpeMSBackup 0.13.0: **rows missing or wrong with the log applied** fixed; log backups given
+  by path or URL are applied (they were ignored); SAS signatures and object storage credentials masked.
+- **1.3.0**: `adbc_informix` source and target (ArpeInformix 0.3.1); `CHANGES(...)` on backup sources;
+  `bao` and `keyring` secret stores, KeePass `#Field`. ArpeMSBackup 1.0.0: more rows missing, or deleted
+  rows back, with the log applied fixed (accelerated database recovery, heaps under row versioning);
+  uncompressed TDE log backups read. ArpeOraBackup 0.6.0: compressed archived logs. **Behaviour
+  changes**: a `#` in a KeePass entry name starts a field; `:` refused in a secret file name; a backup
+  query the drivers cannot read is refused before the backup is opened; `adbc_oracle` on Windows without
+  `ssl_root_cert` or a wallet trusts only the Windows certificate store (`SSL_CERT_FILE` / `SSL_CERT_DIR`
+  no longer read); `adbc_netezza` with `char_encoding=utf8` on Latin-9 columns gives `�` (the default
+  `latin9` reads them). Bundled drivers: ArpeMSSQL 0.8.12, ArpePGSQL 0.6.3, ArpeOracle 0.5.7,
+  ArpeNetezza 0.4.3, ArpeDb2 0.4.11, ArpeTeradata 0.4.6, ArpeInformix 0.3.1, ArpeMSBackup 1.0.0,
+  ArpeOraBackup 0.6.0.

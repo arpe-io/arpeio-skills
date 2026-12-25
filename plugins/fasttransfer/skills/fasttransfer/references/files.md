@@ -101,5 +101,6 @@ inside a DuckDB string is doubled (`''`).
 
 ## Cloud storage
 
-FastTransfer 1.1 documents no cloud source or target (no `s3://`, `az://`, `gs://` usage). Don't generate
-cloud URIs for FastTransfer. Download the files first, or use FastBCP to export to cloud storage.
+FastTransfer documents no cloud URI for **file imports** nor for targets (no `s3://`, `az://`, `gs://`
+there). Don't generate them: download the files first, or use FastBCP to export to cloud storage. The one
+exception is a SQL Server backup in S3 or Azure, which `backup_mssql` reads where it is (connections.md).

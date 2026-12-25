@@ -1,4 +1,4 @@
-# FastTransfer – CLI parameter reference (1.2)
+# FastTransfer – CLI parameter reference (1.3)
 
 Generate **long flags only**, spelled exactly as below.
 
@@ -6,7 +6,7 @@ Generate **long flags only**, spelled exactly as below.
 
 | Flag | Value |
 |---|---|
-| `--sourceconnectiontype` | `mssql`, `msoledbsql`, `pgsql`, `pgcopy`, `mysql`, `oraodp`, `hana`, `teradata`, `nzsql`, `nzbulk`, `nzoledb`, `clickhouse`, `duckdb`, `duckdbstream`, `odbc`, `oledb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (only with an `adbc_*` target); 1.1+: `backup_mssql`, `backup_rman` (only with an `adbc_*` target) |
+| `--sourceconnectiontype` | `mssql`, `msoledbsql`, `pgsql`, `pgcopy`, `mysql`, `oraodp`, `hana`, `teradata`, `nzsql`, `nzbulk`, `nzoledb`, `clickhouse`, `duckdb`, `duckdbstream`, `odbc`, `oledb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` target); 1.1+: `backup_mssql`, `backup_rman` (only with an `adbc_*` target) |
 | `--sourceserver` | server (see [connections.md](connections.md)); `backup_*`: directory of the backup files |
 | `--sourcedatabase` | database; `backup_*`: backup file names or patterns, `;` separated |
 | `--sourcetrusted` | switch: integrated auth |
@@ -21,7 +21,7 @@ Generate **long flags only**, spelled exactly as below.
 |---|---|
 | `--sourceschema` | schema (required by `DBPartition`, and by `Physical` on PostgreSQL, Oracle and SQL Server) |
 | `--sourcetable` | table (required by `DBPartition`, and by `Physical` on PostgreSQL, Oracle and SQL Server) |
-| `--query` | SQL query; used instead of the source table when given. With `Physical` it filters the source table. A backup source only takes `SELECT *` or a column list `FROM [schema.]table`, and with `backup_mssql` (1.1.6+) a final `ASOF(ts:...)` / `ASOF(lsn:...)` (connections.md) |
+| `--query` | SQL query; used instead of the source table when given. With `Physical` it filters the source table. A backup source takes one table only (connections.md, "Backup sources"): `SELECT *` or a column list `FROM [schema.]table`, then `CHANGES(...)` (1.3+) or, with `backup_mssql` (1.1.6+), `ASOF(ts:...)` / `ASOF(lsn:...)` (connections.md) |
 | `--fileinput` | path to a file containing the SQL query (must exist) |
 
 A table or a query is mandatory. `--query` and `--fileinput` are mutually exclusive, and neither is
@@ -31,7 +31,7 @@ allowed with `--parallelmethod DBPartition`.
 
 | Flag | Value |
 |---|---|
-| `--targetconnectiontype` | `msbulk`, `pgcopy`, `pgsql`, `orabulk`, `oradirect`, `mysqlbulk`, `clickhousebulk`, `hanabulk`, `teradata`, `nzbulk`, `duckdb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (only with an `adbc_*` source) |
+| `--targetconnectiontype` | `msbulk`, `pgcopy`, `pgsql`, `orabulk`, `oradirect`, `mysqlbulk`, `clickhousebulk`, `hanabulk`, `teradata`, `nzbulk`, `duckdb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` source) |
 | `--targetserver` | server, or DuckDB file path |
 | `--targetdatabase` | database |
 | `--targettrusted` | switch: integrated auth |
@@ -121,6 +121,9 @@ Oracle declares little about its numbers and dates, so `fast` plays safe:
   `CLOB`…).
 - A column whose type has no equivalent on the target (range, network address, interval, enum…) is
   created as text, with a warning.
+- **Informix target** (1.3+): text is created as `VARCHAR` up to 255 bytes and `LVARCHAR` above,
+  unbounded text as `TEXT`, binary as `BYTE`. An Informix `INTERVAL` to another engine becomes text.
+  With `allvarchar`, the `FLOAT` / `SMALLFLOAT` columns of an Informix source stay floating point.
 
 | Environment variable | Default | Effect |
 |---|---|---|
@@ -142,6 +145,12 @@ is ignored with a warning.
   bytes (4 bytes per character in utf8mb4): a table above that limit is not created. Create it yourself,
   with `TEXT` columns where needed, and load it with `--loadmode Truncate`.
 - **SQL Server target**: NaN and infinity are refused in `REAL` and `FLOAT` columns.
+- **Db2 source with a `--query`**: the precise types need a **user temporary table space**, which a Db2
+  database does not have by default. Without one (warning "The precise source types could not be read")
+  a `DATE` becomes a `TIMESTAMP` and text lengths are lost, and a load to a Db2 target then fails. Use
+  `--sourceschema` + `--sourcetable`, or ask the DBA for `CREATE USER TEMPORARY TABLESPACE`.
+- **Informix target in a database that is not ANSI-mode**: Informix cuts a text longer than its column,
+  without an error.
 - **MySQL source**: a `TIME` is a duration; a value outside 00:00:00 to 23:59:59 fails on a target `TIME`
   column.
 - Tested on SQL Server, PostgreSQL, Oracle, MySQL, Db2, Teradata (as a source) and DuckDB files. Not

@@ -1,7 +1,7 @@
 {
   "name": "fasttransfer",
-  "version": "1.2.0",
-  "description": "Build, explain and troubleshoot FastTransfer commands: parallel bulk transfer between SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2 and DuckDB, natively or through the bundled arpe.io ADBC drivers, SQL Server backups (with log backups, a table at a point in time) and Oracle RMAN backups read without restoring them, CSV/Parquet/JSON file imports, target table creation, and passwords as secret references (Windows Credential Manager, KeePass, systemd, Docker and Kubernetes secrets).",
+  "version": "1.3.0",
+  "description": "Build, explain and troubleshoot FastTransfer commands: parallel bulk transfer between SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2, IBM Informix and DuckDB, natively or through the bundled arpe.io ADBC drivers, SQL Server and Oracle RMAN backups read without restoring them (a table at a point in time, or only its changes), CSV/Parquet/JSON file imports, target table creation, and passwords as secret references (Windows Credential Manager, KeePass, OpenBao and HashiCorp Vault, systemd, Docker and Kubernetes secrets).",
   "author": {
     "name": "arpe.io",
     "url": "https://www.arpe.io"
@@ -11,5 +11,5 @@
   "license": "MIT",
   "termsOfServiceUrl": "https://github.com/arpe-io/arpeio-skills/blob/main/LICENSE",
   "icon": "./assets/icon.png",
-  "keywords": ["fasttransfer", "transfer", "migration", "bulk", "etl", "csv", "parquet", "adbc", "db2", "backup", "secrets"]
+  "keywords": ["fasttransfer", "transfer", "migration", "bulk", "etl", "csv", "parquet", "adbc", "db2", "informix", "backup", "secrets"]
 }

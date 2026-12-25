@@ -20,7 +20,7 @@
 | `duckdbstream` | DuckDB in streaming mode (lower memory). **Use it for CSV / Parquet / JSON files** |
 | `odbc` | Any ODBC source (DSN or connection string; driver must be installed) |
 | `oledb` | Any OLE DB source (Windows; needs `--sourceprovider`) |
-| `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+) | Bundled Arpe ADBC drivers, see "ADBC connection types" below. Only with an `adbc_*` target |
+| `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+), `adbc_informix` (1.3+) | Bundled Arpe ADBC drivers, see "ADBC connection types" below. Only with an `adbc_*` target |
 | `backup_mssql` (1.1+) | SQL Server full and differential backup files (`.bak`), and log backups (`.trn`, applied from 1.1.6), read without restoring them and without SQL Server (bundled ArpeMSBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
 | `backup_rman` (1.1+) | Oracle RMAN backup sets (full, level 0, incremental level 1 to 4), read without restoring them and without Oracle (bundled ArpeOraBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
 
@@ -46,7 +46,7 @@ drivers. Any other database
 | `teradata` | Teradata | |
 | `nzbulk` | Netezza | Netezza BulkCopy |
 | `duckdb` | DuckDB | `--targetserver` is the `.duckdb` file path |
-| `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+) | SQL Server, PostgreSQL, Oracle, Netezza, Db2 for LUW, Teradata | Only with an `adbc_*` source |
+| `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+), `adbc_informix` (1.3+) | SQL Server, PostgreSQL, Oracle, Netezza, Db2 for LUW, Teradata, Informix | Only with an `adbc_*` source |
 
 The target table must already exist, unless `--loadmode Create` is used (1.1+, see
 [parameters.md](parameters.md)). Before 1.1, FastTransfer does not create tables.
@@ -95,7 +95,7 @@ For `mssql`, `msoledbsql`, `msbulk`, `adbc_mssql`, and `oledb` with a SQL Server
 
 The `adbc_*` types use the Arpe ADBC drivers **bundled** with FastTransfer (nothing to install). The data
 travels as Arrow batches from one driver to the other, so **ADBC is needed on both ends**: an `adbc_*`
-source with an `adbc_*` target, any two of the six. Windows x64 and Linux x64 only.
+source with an `adbc_*` target, any two of the seven. Windows x64 and Linux x64 only.
 
 | Type | Database | Default port | Source | Target |
 |---|---|---|---|---|
@@ -105,6 +105,7 @@ source with an `adbc_*` target, any two of the six. Windows x64 and Linux x64 on
 | `adbc_netezza` | Netezza | 5480 | ✓ | ✓ |
 | `adbc_db2` | Db2 for LUW | 50000 | ✓ | ✓ |
 | `adbc_teradata` | Teradata | 1025 | ✓ | ✓ |
+| `adbc_informix` (1.3+) | IBM Informix 12.10, 14.10, 15 | 9089 | ✓ | ✓ |
 
 ### With the usual flags (preferred)
 
@@ -115,7 +116,7 @@ Same flags as the native types: `--sourceserver`, `--sourcedatabase`, `--sourceu
   `host\INSTANCE`. Oracle: `host[:port]/service` or a TNS alias (`--sourcedatabase` is then the service
   name).
 - `--sourcetrusted` / `--targettrusted`: integrated authentication. Windows SSPI or Kerberos for SQL
-  Server and PostgreSQL; Kerberos for Oracle, Db2 and Teradata. **Not available for Netezza.**
+  Server and PostgreSQL; Kerberos for Oracle, Db2 and Teradata. **Not available for Netezza and Informix.**
 - The session is named `FastTransfer` on the server (not for Teradata), and a SQL Server source connects
   with `ApplicationIntent=ReadOnly`, as with the native types.
 
@@ -131,6 +132,7 @@ uri=oracle://user:password@host:1521/orclpdb1
 uri=netezza://user:password@host:5480/system
 uri=db2://user:password@host:50000/TPCH
 uri=teradata://user:password@host/SALES
+uri=informix://user:password@host:9089/stores
 ```
 
 - Driver options go next to `uri=`, separated by `;`, e.g.
@@ -142,6 +144,27 @@ uri=teradata://user:password@host/SALES
 - `Driver=` is optional: without it, FastTransfer uses the driver it bundles for the connection type.
 - `arpemssql.bulk_*` options (`arpemssql.bulk_tablock`, `arpemssql.bulk_parallel`…) in an `adbc_mssql`
   target string reach the load and win over FastTransfer's own choice (below).
+
+### Informix (`adbc_informix`, 1.3+)
+
+No Informix client to install. Before building a command, check:
+
+- **The port is the server's DRDA listener** (`drsoctcp`, `9089` by convention), not the SQLI one
+  (`onsoctcp`, `9088`). The DBA may have to add it (docs: examples/informix).
+- `--sourcedatabase` / `--targetdatabase` is required; user and password only; names are usually
+  lowercase (`orders`).
+- **A database that is not ANSI-mode cuts a text longer than its column, without an error**, and lengths
+  are in bytes. A table made by `--loadmode Create` counts 4 bytes per character; size the columns of a
+  table you create in bytes.
+- A parallel load commits every 10,000 rows per stream, so that the streams do not fill the logical log
+  (error -458): `adbc.arpeinformix.ingest.commit_interval_rows` in `--targetconnectstring` changes it.
+  Rows already committed stay if the load fails. It loads faster into a table fragmented by round robin.
+- In a database **without transaction logging nothing is rolled back**: rows written before a failure
+  stay (`SELECT name, is_logging FROM sysmaster:sysdatabases`).
+- `--query` does not take Informix-only syntax (`1 UNITS DAY`, `DATETIME YEAR TO DAY`): put it in a view.
+- `DATETIME` holds at most 5 fraction digits: the sixth digit of a microsecond is cut.
+- TLS is off by default, and the password then crosses the network in clear text. TLS uses a listener of
+  its own (`drsocssl`): `uri=informix://user:{secret:env:IFX_PWD}@host:9090/stores?sslmode=verify-full&sslrootcert=/path/ca.pem`.
 
 ### Licence
 
@@ -157,8 +180,8 @@ The drivers need an **ARPE ADBC DRIVER** licence block, in addition to the FastT
 
 - The target table must exist, as for the native targets, unless `--loadmode Create` is used (1.1+).
 - `--targetschema` and `--targettable` are used **exactly as typed** (quoted identifiers): they must
-  match the stored names, case included: `ORDERS` on Oracle, Db2 and Teradata, `orders` on PostgreSQL,
-  unless the table was created with quoted names in another case.
+  match the stored names, case included: `ORDERS` on Oracle, Db2 and Teradata, `orders` on PostgreSQL
+  and Informix, unless the table was created with quoted names in another case.
 - A name that is not found stops the run before anything is truncated or loaded.
 
 ### What differs from the native types
@@ -169,7 +192,7 @@ The drivers need an **ARPE ADBC DRIVER** licence block, in addition to the FastT
 | `--useworktables` | Refused with an ADBC target: the parallel streams load the target table directly |
 | `--batchsize` | No effect (a warning says so): the drivers size their own batches |
 | `--mapmethod Name` | Works; target columns with no source column stay NULL |
-| Parallel methods | All of them. `Physical` for `adbc_pgsql`, `adbc_oracle`, `adbc_mssql`, `adbc_netezza`; `DBPartition` for `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_teradata`, `adbc_db2` (see parallelism.md) |
+| Parallel methods | All of them. `Physical` for `adbc_pgsql`, `adbc_oracle`, `adbc_mssql`, `adbc_netezza`; `DBPartition` for `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_teradata`, `adbc_db2` (see parallelism.md). Informix (1.3+): neither `Physical` (refused) nor `DBPartition` (falls back to `None`) |
 | Parallel load into `adbc_mssql` | A target with a clustered index (rowstore or columnstore) is loaded without TABLOCK so the streams run together; a heap keeps TABLOCK. A heap with a nonclustered index loads one stream at a time |
 | Connection retry | A connection that cannot be made is tried again, up to 4 times over 10 seconds; a refused logon is not retried |
 | Timeout | None by default. `FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES`, when set, becomes the drivers' timeout on both ends; a timeout already in the connection string is kept |
@@ -249,14 +272,14 @@ The values travel as Arrow data, which differs from the native types in a few pl
 
 FastTransfer reads a table straight from backup files, without restoring them and without a running
 SQL Server or Oracle instance. The drivers (ArpeMSBackup, ArpeOraBackup) are bundled. They return Arrow
-data, like the ADBC sources, so **the target must be an `adbc_*` type** (any of the six); another target
+data, like the ADBC sources, so **the target must be an `adbc_*` type** (any of the seven); another target
 is refused before anything runs. Windows x64 and Linux x64 only. The `--license` file needs the ARPE
 ADBC DRIVER block, as for any run with an `adbc_*` target.
 
 | Type | Reads |
 |---|---|
 | `backup_mssql` | SQL Server full and differential backups (`.bak`): compressed, striped, encrypted or TDE ones included; from 1.1.6 the log backups (`.trn`) given with them are applied, and a table can be read at a point in time |
-| `backup_rman` | Oracle RMAN backup sets: full, level 0 and incremental level 1 to 4 |
+| `backup_rman` | Oracle RMAN backup sets: full, level 0 and incremental level 1 to 4; from 1.3 the backups of the archived logs too, to read the changes of a table |
 
 ### Flags
 
@@ -267,7 +290,7 @@ The usual source flags, with these meanings:
 | `--sourceserver` | Directory of the backup files |
 | `--sourcedatabase` | File names or patterns in that directory, separated by `;` |
 | `--sourceschema`, `--sourcetable` | Table to read |
-| `--query` | `SELECT * FROM [schema.]table` or `SELECT col, col... FROM [schema.]table`; `backup_mssql` also takes `TOP n` and, from 1.1.6, a final `ASOF(ts:...)` / `ASOF(lsn:...)`. No other SQL: no `WHERE`, no join |
+| `--query` | `SELECT [TOP n] * \| col, col... FROM [schema.]table [ASOF(...) \| CHANGES(...)] [WHERE filters]`. `TOP n` is `backup_mssql` only, as is `ASOF` (1.1.6+); `CHANGES` is 1.3+. With `backup_rman` the table can be `[[container.]owner.]table`. `WHERE` filters the technical columns of the changes only (`=`, `<`, `>`, `<=`, `>=`, `BETWEEN`, `IN`, joined by `AND`). No other SQL (function, alias, join, `OR`, `ORDER BY`…): 1.3 refuses it before the backup is opened |
 | `--sourceuser`, `--sourcepassword` | `backup_mssql`, encrypted backup only: the private key file of the certificate (`.pvk`, `.pfx`, PEM…) and its password (1.2+: a secret reference) |
 | `--sourceconnectstring` | Driver options, given directly (`adbc.arpemsbackup.*` / `adbc.arpeorabackup.*`). An option given there wins over the environment variables |
 
@@ -281,6 +304,21 @@ Which files to give in `--sourcedatabase`:
 - `backup_rman`: `*` and `?` in a name, `**` for any number of directories, and a directory stands for
   its files, e.g. `"l0;l1/**"`.
 - An entry that matches no file stops the run, naming it.
+
+**Backups in object storage** (`backup_mssql`, documented from 1.2.4): the files of `BACKUP ... TO URL` are
+read where they are (Amazon S3 and compatible, Azure Blob, ADLS Gen2; not Google Cloud Storage nor
+OneLake; `backup_rman` reads local files only).
+
+- `--sourceserver` = a prefix ending with `/` (`s3://<endpoint>/<bucket>/<prefix>/`,
+  `https://<account>.blob.core.windows.net/<container>/`, `abfss://<filesystem>@<account>.dfs.core.windows.net/<path>/`)
+  with the names in `--sourcedatabase`; or whole URLs, `;` separated, in `--sourceserver` alone (signed URLs).
+- Credentials follow the AWS and Azure default chains (managed identity, IAM role, `az login`, AWS
+  profile): often nothing to set. Otherwise driver options in `--sourceconnectstring`, as secret
+  references: `adbc.arpemsbackup.path=…;adbc.arpemsbackup.file='…';adbc.arpemsbackup.azure.sas_token={secret:…}`
+  (also `azure.account_key`, `azure.tenant_id` / `client_id` / `client_secret`, `s3.access_key_id` /
+  `secret_access_key` / `session_token` / `profile`).
+- Connections are HTTPS with the certificate verified; from 1.2.4 the signature of a SAS and the
+  credentials are masked in the logs.
 
 ### Parallel read
 
@@ -315,6 +353,11 @@ Any other value stops the run before anything is read. The driver options `resto
 `restore_point` (`adbc.arpemsbackup.…` / `adbc.arpeorabackup.…`) in `--sourceconnectstring` do the same
 and win over the variables.
 
+An encrypted backup with several keys (1.2.3+): `--sourceuser "a.pvk;b.pvk"` with one password for all
+or one each, `;` separated, so a `;` in `--sourcepassword` separates passwords (the whole value is still
+tried first). Keys can also be given in memory, in base 64, with `adbc.arpemsbackup.certificate_data` /
+`certificate_data_password`, as secret references.
+
 ### A table at a point in time (`backup_mssql`, 1.1.6+)
 
 Give the full (and differential) backup with the log backups, and end the `--query` with
@@ -341,9 +384,45 @@ Give the full (and differential) backup with the log backups, and end the `--que
   gap** (a point before the base or after the last log is refused); the certificate for log backups
   taken `WITH ENCRYPTION`. **No Change Data Capture, no change tracking**: nothing to enable on the
   source database or table.
-- Not supported: the log of a TDE database, In-Memory OLTP tables. Without accelerated database
+- TDE: the log backups are read with the private key of the certificate, compressed ones from 1.2.2,
+  uncompressed ones from 1.3. Not supported: In-Memory OLTP tables. Without accelerated database
   recovery, a LOB value or a bulk load changed by a transaction still open at the point is refused,
   naming the table and the transaction.
+
+### The changes of a table (`CHANGES(...)`, 1.3+)
+
+End the `--query` with `CHANGES(...)` and give the log with the backup it follows: the rows are the
+inserts, updates and deletes committed between two points of the log. No query on the database.
+
+```bash
+./FastTransfer \
+  --sourceconnectiontype backup_mssql \
+  --sourceserver "/backups/erp" \
+  --sourcedatabase "erp_full.bak;erp_log_*.trn" \
+  --query "SELECT * FROM dbo.orders CHANGES(FROMLSN:0000002E:00000191:0001, MODE:net)" \
+  --targetconnectiontype adbc_pgsql ... --loadmode Create
+```
+
+| Part | `backup_mssql` | `backup_rman` | Without it |
+|---|---|---|---|
+| Lower bound, excluded | `FROMLSN:<lsn>` | `FROMSCN:<scn>` | from the backup read |
+| Upper bound, included | `TOLSN:<lsn>` | `TOSCN:<scn>` | to the end of the log |
+| What is returned | `MODE:all` (every change, commit order), `MODE:net` (one row per key), `MODE:deletes_only` | same | `all` |
+
+- `CHANGES()` reads every change. Window after window: the upper bound of one run is the lower bound of
+  the next. A bound the files do not cover is refused.
+- The rows start with technical columns: `__action` (`I`, `U`, `D`), `__commit_lsn`, `__lsn`,
+  `__commit_time` (RMAN: `__commit_scn`, `__scn`, `__commit_time`, `__xid`), then the table's columns. With
+  a column list, name the technical ones wanted. With `backup_mssql`, `deletes_only` gives the key
+  columns only.
+- **SQL Server**: the full backup and the `.trn` log backups; the table needs a **primary key**; `all` and
+  `net` need **Change Data Capture** (or replication) on a rowstore table, or the read stops at the first
+  update. A table **dropped or truncated** ends its changes there **without an error**: add
+  `adbc.arpemsbackup.changes_on_drop_truncate=refuse` in `--sourceconnectstring` to stop instead.
+- **Oracle**: the backup and those of the archived logs (`BACKUP ARCHIVELOG`), e.g.
+  `--sourcedatabase "l0/*;arch/*"`; updates need `ALTER TABLE … ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS`.
+- `--loadmode Create` creates the target with these columns; `Physical` streams read the same changes.
+  Refused with `ASOF`, or when the connection string already sets the `changes` option.
 
 ### The backup index
 
@@ -378,7 +457,7 @@ for `FASTTRANSFER_INDEX_DIR`. Prefer the usual flags when no driver option is ne
 
 - The target must be an `adbc_*` type.
 - Only the `None` and `Physical` parallel methods.
-- A query cannot filter (`WHERE`) or join, but selecting a subset of the columns works.
+- A query reads one table: no join, no `WHERE` on its columns, but a subset of the columns works.
 - Not available on Linux ARM64.
 - `--loadmode Create`: from 1.1.4 a SQL Server backup gives the declared column types; with an Oracle RMAN
   backup it is not tested yet: test on a sample first.
