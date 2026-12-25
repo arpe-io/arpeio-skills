@@ -29,7 +29,7 @@
     {
       "name": "fasttransfer",
       "source": "./plugins/fasttransfer",
-      "description": "Build, explain and troubleshoot FastTransfer commands: parallel bulk transfer between SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2 and DuckDB, natively or through the bundled arpe.io ADBC drivers, SQL Server backups (with log backups, a table at a point in time) and Oracle RMAN backups read without restoring them, CSV/Parquet/JSON file imports, target table creation, and passwords as secret references (Windows Credential Manager, KeePass, systemd, Docker and Kubernetes secrets).",
+      "description": "Build, explain and troubleshoot FastTransfer commands: parallel bulk transfer between SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2, IBM Informix and DuckDB, natively or through the bundled arpe.io ADBC drivers, SQL Server and Oracle RMAN backups read without restoring them (a table at a point in time, or only its changes), CSV/Parquet/JSON file imports, target table creation, and passwords as secret references (Windows Credential Manager, KeePass, OpenBao and HashiCorp Vault, systemd, Docker and Kubernetes secrets).",
       "category": "data",
       "keywords": [
         "fasttransfer",

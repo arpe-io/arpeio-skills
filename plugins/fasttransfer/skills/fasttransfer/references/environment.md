@@ -19,6 +19,10 @@ chmod +x FastTransfer
 ./FastTransfer --version
 ```
 
+On Linux the distribution's **ICU and OpenSSL 3** libraries are needed (Debian 12: `libicu72 libssl3`);
+minimal images often lack them, and without OpenSSL FastTransfer aborts with a .NET trace at the license
+check. The Docker image has them.
+
 A real-time antivirus may scan the whole executable (about 250 MB: it holds its runtime and its
 database drivers) each time it starts. On a Windows machine this added 1.2 to 1.5 seconds to every
 launch, `--version` included, against about 0.1 second with real-time scanning off; it matters mostly
@@ -40,12 +44,12 @@ Supported OS:
 | SQL Server, PostgreSQL, Oracle, MySQL, Netezza, ClickHouse, DuckDB; `odbc` source | ✓ | ✓ | ✓ |
 | SAP HANA, Teradata | ✓ | ✓ | – |
 | `oledb` source (and `msoledbsql`, `nzoledb`) | ✓ | – | – |
-| ADBC (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`), 1.0+ | ✓ | ✓ | – |
+| ADBC (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, 1.0+; `adbc_informix`, 1.3+) | ✓ | ✓ | – |
 | Backup sources (`backup_mssql`, `backup_rman`), to an `adbc_*` target, 1.1+ | ✓ | ✓ | – |
 
 Embedded drivers: ClickHouse, DuckDB, SQL Server, MySQL, Netezza, Oracle, PostgreSQL, SAP HANA,
 Teradata, and since 1.0 the Arpe ADBC drivers (ArpeMSSQL, ArpePGSQL, ArpeOracle, ArpeNetezza, ArpeDb2,
-ArpeTeradata), and since 1.1 the backup drivers (ArpeMSBackup, ArpeOraBackup). Others need an ODBC or
+ArpeTeradata; ArpeInformix since 1.3), and since 1.1 the backup drivers (ArpeMSBackup, ArpeOraBackup). Others need an ODBC or
 OLE DB driver installed.
 
 ## License
@@ -126,11 +130,12 @@ Integrations: Airflow (DockerOperator), Kestra (Docker Run), the `pg_fasttransfe
 | `FASTTRANSFER_BACKUP_RESTORE_POINT` | `backup_mssql`, `backup_rman` (1.1+) | `latest` | `full` reads the last full (or level 0) backup and ignores the differential and incremental ones. From 1.1.6: `set:<id>` (one backup set), `asof:<time>` (newest backup at or before), and for `backup_mssql` `lsn:<lsn>` / `ts:<time>` (a point in time, the log applied up to it) |
 | `FASTTRANSFER_INDEX_DIR` | `backup_mssql`, `backup_rman` (1.1+) | user cache directory | Directory of the backup indexes (a fully qualified path) |
 | `FASTTRANSFER_SOURCE_STRICT_SECURITY` / `FASTTRANSFER_TARGET_STRICT_SECURITY` | every `adbc_*` source / target (1.1.6+) | not set | TLS profile of that end: `default`, `pqc` (post-quantum ML-KEM), `cnsa2`, `cnsa1`. A `tls_profile` in the connection string wins; otherwise the host-wide `ARPEIO_ADBC_TLS_PROFILE` applies. Ignored with a warning on a native type |
-| `FASTTRANSFER_SECRETS_STORE` | secret references (1.2+) | `wincred` on Windows, `file` on Linux | Store of `{secret:<path>}` written without a store: `env`, `wincred`, `keepass` or `file` |
+| `FASTTRANSFER_SECRETS_STORE` | secret references (1.2+) | `wincred` on Windows, `file` on Linux | Store of `{secret:<path>}` written without a store: `env`, `wincred`, `keepass` or `file`; 1.3+: `keyring`, `bao` |
 | `FASTTRANSFER_SECRETS_KEEPASS_FILE` | `keepass` store (1.2+) | – | The KeePass database (`.kdbx`) |
 | `FASTTRANSFER_SECRETS_KEEPASS_KEY` | `keepass` store (1.2+) | `password` when a master password is given, else `useraccount` on Windows | `password`, `keyfile:<path>`, `useraccount` (Windows), or several joined by `+` |
 | `FASTTRANSFER_SECRETS_KEEPASS_PASSWORD` | `keepass` store (1.2+) | – | The master password, or a reference to it in another store (`{secret:wincred:KeePassMaster}`). Never in a file |
 | `FASTTRANSFER_SECRETS_FILE_DIR` | `file` store (1.2+) | `$CREDENTIALS_DIRECTORY`, else `/run/secrets` | Directory of the secret files |
+| `FASTTRANSFER_SECRETS_BAO_ADDR` / `_TOKEN` / `_NAMESPACE` / `_CACERT` | `bao` store (1.3+) | `BAO_*`, else `VAULT_*`; token also from `~/.vault-token` | OpenBao / HashiCorp Vault address, token (or a reference to it), namespace, trusted authorities (secrets.md) |
 
 Details: parameters.md for the `FASTTRANSFER_INFER_*` variables, connections.md for TLS, the TLS profiles
 and the backup variables, secrets.md for the `FASTTRANSFER_SECRETS_*` variables (they win over the
