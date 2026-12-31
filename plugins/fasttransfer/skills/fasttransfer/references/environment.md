@@ -45,7 +45,8 @@ Supported OS:
 | SAP HANA, Teradata | ✓ | ✓ | – |
 | `oledb` source (and `msoledbsql`, `nzoledb`) | ✓ | – | – |
 | ADBC (`adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, 1.0+; `adbc_informix`, 1.3+) | ✓ | ✓ | – |
-| Backup sources (`backup_mssql`, `backup_rman`), to an `adbc_*` target, 1.1+ | ✓ | ✓ | – |
+| Backup sources (`backup_mssql`, `backup_rman`), to an `adbc_*` target (or `duckdb`, 1.4+), 1.1+ | ✓ | ✓ | – |
+| Remote DuckDB (`quack:`), 1.4+ | ✓ | ✓ | – |
 
 Embedded drivers: ClickHouse, DuckDB, SQL Server, MySQL, Netezza, Oracle, PostgreSQL, SAP HANA,
 Teradata, and since 1.0 the Arpe ADBC drivers (ArpeMSSQL, ArpePGSQL, ArpeOracle, ArpeNetezza, ArpeDb2,
@@ -119,6 +120,8 @@ Integrations: Airflow (DockerOperator), Kestra (Docker Run), the `pg_fasttransfe
 |---|---|---|---|
 | `FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES` | `msbulk`, `orabulk` | `60` | Timeout of a bulk load step, in minutes. Raise it for very large loads (0.17+) |
 | `FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES` | `adbc_*` (1.0+) | no limit | When set, becomes the drivers' timeout on both ends: the longest wait on a silent server, and for PostgreSQL and Netezza the longest a statement may run. A timeout already in the connection string is kept |
+| `FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES` | DuckDB to DuckDB (1.4+) | no limit | When set, stops the load after that time |
+| `FASTTRANSFER_DUCKDB_STORAGE_VERSION` | `duckdb` target (1.4+) | `2.0` | Format of a new `.duckdb` file, the oldest DuckDB that opens it: `1.0`, `1.2`, `1.3`, `1.4`, `1.5`, `2.0` |
 | `FASTTRANSFER_SORTEDINPUT` | `msbulk` | `false` | `true` tells SQL Server bulk copy the input is sorted on the clustered index (partitioned target: on the partition column) (0.17+). Since 0.18 also forces the hint that `DataDriven` / `DBPartition` / `Timepartition` skip on rowstore clustered targets (see parallelism.md) |
 | `FASTTRANSFER_DATEFORMAT` | any source, `Timepartition` only | `yyyy-MM-dd` | Format of the date bounds sent to the source: `yyyy-MM-dd` or `yyyyMMdd`; any other value stops FastTransfer (0.18+) |
 | `ARPEIO_ADBC_LICENCE_FILE` | `adbc_*` (1.0+) | – | Licence file handed to the ADBC drivers; takes precedence over the ADBC block of `--license` |
@@ -157,7 +160,8 @@ $env:FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES = "120"
 - Console logging is always on. `--loglevel debug` gives detailed diagnostics; `verbose` is even more
   detailed.
 - `FastTransfer_Settings.json` (Serilog) adds sinks. FastTransfer looks for it in the working directory,
-  then next to the executable, or at the path given by `--settingsfile`. If none is found, it logs to the
+  then next to the executable (1.4+: before, only the working directory), or at the path given by
+  `--settingsfile`. If none is found, it logs to the
   console only. On Linux the name is case-sensitive.
   - **Console**, **File**, **Map**: file paths can use `{logdate}`, `{logtimestamp}`, `{sourcedatabase}`,
     `{sourceschema}`, `{sourcetable}`, `{filename}`, `{runid}`, `{traceid}`.

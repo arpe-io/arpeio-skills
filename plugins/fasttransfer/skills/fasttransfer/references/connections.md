@@ -20,9 +20,9 @@
 | `duckdbstream` | DuckDB in streaming mode (lower memory). **Use it for CSV / Parquet / JSON files** |
 | `odbc` | Any ODBC source (DSN or connection string; driver must be installed) |
 | `oledb` | Any OLE DB source (Windows; needs `--sourceprovider`) |
-| `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+), `adbc_informix` (1.3+) | Bundled Arpe ADBC drivers, see "ADBC connection types" below. Only with an `adbc_*` target |
-| `backup_mssql` (1.1+) | SQL Server full and differential backup files (`.bak`), and log backups (`.trn`, applied from 1.1.6), read without restoring them and without SQL Server (bundled ArpeMSBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
-| `backup_rman` (1.1+) | Oracle RMAN backup sets (full, level 0, incremental level 1 to 4), read without restoring them and without Oracle (bundled ArpeOraBackup driver). See "Backup sources" below. Only with an `adbc_*` target |
+| `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+), `adbc_informix` (1.3+) | Bundled Arpe ADBC drivers, see "ADBC connection types" below. Only with an `adbc_*` target, or `duckdb` (1.4+) |
+| `backup_mssql` (1.1+) | SQL Server full and differential backup files (`.bak`), and log backups (`.trn`, applied from 1.1.6), read without restoring them and without SQL Server (bundled ArpeMSBackup driver). See "Backup sources" below. Only with an `adbc_*` target, or `duckdb` (1.4+) |
+| `backup_rman` (1.1+) | Oracle RMAN backup sets (full, level 0, incremental level 1 to 4), read without restoring them and without Oracle (bundled ArpeOraBackup driver). See "Backup sources" below. Only with an `adbc_*` target, or `duckdb` (1.4+) |
 
 Older docs list `nzcopy` ("Netezza copy, WIP"): the CLI does not accept it; the value is `nzbulk`.
 
@@ -45,7 +45,7 @@ drivers. Any other database
 | `hanabulk` | SAP HANA | |
 | `teradata` | Teradata | |
 | `nzbulk` | Netezza | Netezza BulkCopy |
-| `duckdb` | DuckDB | `--targetserver` is the `.duckdb` file path |
+| `duckdb` | DuckDB | `--targetserver` is the `.duckdb` file path (created if missing), or `quack:host[:port]` (1.4+), see "DuckDB" below |
 | `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata` (1.0+), `adbc_informix` (1.3+) | SQL Server, PostgreSQL, Oracle, Netezza, Db2 for LUW, Teradata, Informix | Only with an `adbc_*` source |
 
 The target table must already exist, unless `--loadmode Create` is used (1.1+, see
@@ -95,7 +95,8 @@ For `mssql`, `msoledbsql`, `msbulk`, `adbc_mssql`, and `oledb` with a SQL Server
 
 The `adbc_*` types use the Arpe ADBC drivers **bundled** with FastTransfer (nothing to install). The data
 travels as Arrow batches from one driver to the other, so **ADBC is needed on both ends**: an `adbc_*`
-source with an `adbc_*` target, any two of the seven. Windows x64 and Linux x64 only.
+source with an `adbc_*` target, any two of the seven. From 1.4, one end can be DuckDB instead: `adbc_*` to
+`duckdb`, `duckdb` / `duckdbstream` to `adbc_*`. Windows x64 and Linux x64 only.
 
 | Type | Database | Default port | Source | Target |
 |---|---|---|---|---|
@@ -506,8 +507,33 @@ with a `WHERE` on the partition key instead, or transfer the whole table with
 - **ODBC DSN** (e.g. MySQL ODBC, or Db2 with IBM's driver when the target is not `adbc_*`):
   `--sourceconnectiontype "odbc" --sourcedsn "MyDsn"`, plus `--sourceuser`/`--sourcepassword` when the DSN
   does not hold the credentials.
-- **DuckDB database file**: `--sourceconnectiontype "duckdb" --sourceserver "D:\data\db.duckdb"`.
+- **DuckDB database file**: `--sourceconnectiontype "duckdbstream" --sourceserver "D:\data\db.duckdb"`. See
+  "DuckDB" below.
 - **Tableau Hyper file through the PostgreSQL protocol** (Hyper API server running):
   `--sourceconnectiontype "pgsql" --sourceserver "localhost:8095" --sourcedatabase "D:\path\file.hyper" --sourceuser "tableau_internal_user"`.
 - **Files** (CSV, Parquet, JSON): see [files.md](files.md).
 - **Backup files** (SQL Server `.bak`, Oracle RMAN, 1.1+): see "Backup sources" above.
+
+## DuckDB (1.4+)
+
+FastTransfer 1.4 embeds DuckDB 2.0 (1.3: DuckDB 1.5).
+
+- **Pairs**: `adbc_*` and `backup_*` → `duckdb`, and `duckdb` / `duckdbstream` → `adbc_*`, travel as Arrow
+  batches; with the other types, row by row. As a source prefer `duckdbstream`: `duckdb` holds the whole
+  result in memory.
+- **DuckDB or files → `.duckdb` file**: one `INSERT ... SELECT` run by DuckDB. `--parallelmethod`,
+  `--degree` and `--useworktables` are not used: leave them out. One transaction.
+- **File format**: a `.duckdb` file created by 1.4 is not readable by DuckDB 1.x, unless
+  `FASTTRANSFER_DUCKDB_STORAGE_VERSION` is set to `1.0`, `1.2`, `1.3`, `1.4` or `1.5` (default `2.0`). Ask which
+  DuckDB reads the file when it is meant for another tool.
+- **Source read-only**: a `.duckdb` source is opened read-only; a wrong path is an error. To write from the
+  query: `--sourceconnectstring "Data Source=D:\data\db.duckdb;ACCESS_MODE=READ_WRITE"`.
+- **Target errors**: a refused row (duplicate key, NULL in a NOT NULL column) stops the run and rolls back its
+  stream. Before 1.4 it lost rows with exit code 0. `--mapmethod Position` needs equal column counts.
+- **Remote DuckDB (Quack)**: `quack:<host>[:<port>]` (default port 9494) as the server of `duckdb` or
+  `duckdbstream`, the token of `quack_serve` as the password (a secret reference works). Nothing to download.
+  Windows x64 and Linux x64 only; same DuckDB version on the server. HTTPS except for `localhost`;
+  `disable_ssl=true` or `ssl_fingerprint=<SHA-256>` in the connection string. No `--useworktables` as a target.
+  Memory: up to `memory_limit` (4 GB) per stream.
+- **Types**: `TIMESTAMPTZ` is loaded as its UTC instant (MySQL `TIMESTAMP`: server 8.0.19+). A `DECIMAL` above 28
+  digits stops a load into `pgsql`, `hanabulk`, `nzbulk` or `teradata`: use `pgcopy` or `adbc_*`, or cast.

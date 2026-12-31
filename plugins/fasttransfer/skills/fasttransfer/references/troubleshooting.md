@@ -3,7 +3,8 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel debug` (or `verbose`) and a recognisable `--runid`.
-2. Check `--version`. `adbc_informix`, `CHANGES(...)`, the `bao` / `keyring` stores and KeePass `#Field`
+2. Check `--version`. DuckDB with an `adbc_*` or backup type, `quack:` servers and
+   `FASTTRANSFER_DUCKDB_STORAGE_VERSION` need 1.4; `adbc_informix`, `CHANGES(...)`, the `bao` / `keyring` stores and KeePass `#Field`
    need 1.3; secret references (`{secret:...}`) and the `FASTTRANSFER_SECRETS_*` variables need
    1.2; `ASOF(...)`, the `.trn` log backups applied and the TLS profiles (`FASTTRANSFER_*_STRICT_SECURITY`)
    need 1.1.6; `--loadmode Create`, `--inferdatatype`, the backup sources (`backup_mssql`,
@@ -92,7 +93,7 @@
 
 | Symptom / mistake | Fix |
 |---|---|
-| "ADBC connection types (adbc_*) cannot be mixed with other types: source is …, target is …" | Use `adbc_*` on both ends, or on neither. Nothing was truncated or loaded |
+| "ADBC connection types (adbc_*) cannot be mixed with other types: source is …, target is …" | Use `adbc_*` on both ends, or on neither (1.4+: DuckDB may be one of the ends). Nothing was truncated or loaded |
 | "ADBC connection types (…) are available on Linux x64 and Windows x64 only" | Linux ARM64 build: use the native types there, or run the x64 build |
 | "-W (--useworktables) is not available with an ADBC target" | Remove `--useworktables`: the parallel streams load the target table directly |
 | Warning "-B (--batchsize) … has no effect with an ADBC target" | Remove `--batchsize`; the drivers size their own batches |
@@ -169,7 +170,7 @@
 | A point in time is refused naming a table and a transaction | Without accelerated database recovery, a LOB value or a bulk load changed by a transaction still open at the point cannot be rebuilt exactly. Pick another point. In-Memory OLTP tables are not supported; uncompressed log backups of a TDE database need 1.3 |
 | Backup source on Linux ARM64 | Not available: Windows x64 and Linux x64 only |
 
-## Known limitations in 1.1 to 1.3
+## Known limitations in 1.1 to 1.4
 
 - **Native `pgcopy` target from a source that is not `pgcopy`**: `timestamptz` can be shifted by the
   server time zone, without an error. 1.1 fixed the fractional seconds and the binary values (`bytea`
@@ -185,7 +186,7 @@
   in 1.0, see the ADBC table above; 1.1 commits every 50,000 rows on each stream.)
 - **Parallel `orabulk` loads** into a table that is not partitioned can fail with *ORA-00054* (lock on the
   target table), and leave part of the rows. Use `--parallelmethod None`, or `adbc_oracle` on both ends.
-- **Db2 source with a `--query` and `--loadmode Create`**, in a database without a user temporary table
+- **Db2 source with a `--query` and `--loadmode Create`** (fixed in 1.4), in a database without a user temporary table
   space: a `DATE` is created as `TIMESTAMP` and a load to Db2 fails (to other engines it succeeds with the
   wrong type). Use `--sourceschema` + `--sourcetable` (parameters.md, "Limits").
 - **No ADBC driver for Linux ARM64**, and no native Db2 type: on Linux ARM64, Db2 goes through `odbc`
@@ -200,7 +201,7 @@
     nanosecond timestamp;
   - a MySQL `TIME` outside 00:00:00 to 23:59:59 fails on a target `TIME` column; a MySQL target table
     above the 65,535-byte row limit is refused;
-  - a DuckDB target refuses a `time` value; `mysqlbulk` refuses a `YEAR` target column;
+  - a DuckDB target refuses a `time` value (fixed in 1.4); `mysqlbulk` refuses a `YEAR` target column;
   - `adbc_oracle` reads the date 0001-01-01 as 0000-12-30.
 - **`--loadmode Create` from SQL Server to SQL Server with `msbulk`** between databases whose collations
   have different locales: the load fails after the table is created (see "Creating the target table"
@@ -321,3 +322,11 @@ The docs were corrected to match these, but older copies (and other sites) may s
   `latin9` reads them). Bundled drivers: ArpeMSSQL 0.8.12, ArpePGSQL 0.6.3, ArpeOracle 0.5.7,
   ArpeNetezza 0.4.3, ArpeDb2 0.4.11, ArpeTeradata 0.4.6, ArpeInformix 0.3.1, ArpeMSBackup 1.0.0,
   ArpeOraBackup 0.6.0.
+- **1.4.0**: DuckDB 2.0; `adbc_*` and backup sources to `duckdb`, `duckdb` / `duckdbstream` to `adbc_*`;
+  DuckDB to a `.duckdb` file in one statement; remote DuckDB (`quack:`); `FASTTRANSFER_DUCKDB_STORAGE_VERSION`.
+  Fixed: a `duckdb` target lost rows with exit code 0; `TIMESTAMPTZ` shifted and `DECIMAL` above 28 digits
+  cut from DuckDB to a native target; `oradirect` failed on any `TIMESTAMP` column; `--loadmode Create` from
+  a Db2 query needs no user temporary table space. **Behaviour changes**: new `.duckdb` files not readable
+  by DuckDB 1.x by default; `.duckdb` sources read-only; a `DECIMAL` above 28 digits stops `pgsql`,
+  `hanabulk`, `nzbulk`, `teradata`; `FastTransfer_Settings.json` next to the executable is now read. Bundled
+  drivers: those of 1.3.0.

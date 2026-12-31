@@ -12,7 +12,7 @@ FastTransfer reads a table or query from a **source** and bulk loads it into a *
 Goal: produce **one correct, copy-pasteable command** for the user's OS and shell, built only from
 documented parameters. Never invent hosts, credentials, table or column names, or paths: ask.
 
-Facts below reflect FastTransfer **1.3.0**. Detailed references (load only what you need):
+Facts below reflect FastTransfer **1.4.0**. Detailed references (load only what you need):
 
 | Need | File |
 |---|---|
@@ -26,7 +26,7 @@ Facts below reflect FastTransfer **1.3.0**. Detailed references (load only what 
 | Pitfalls, known limitations, version notes | [references/troubleshooting.md](references/troubleshooting.md) |
 
 If something is not covered there, read the official docs instead of guessing:
-https://fasttransfer-docs.arpe.io/latest/llms-full.txt (1.3; the 1.2 pages are under `/1.2/`). The
+https://fasttransfer-docs.arpe.io/latest/llms-full.txt (1.4; the 1.3 pages are under `/1.3/`). The
 `README.md` shipped in the FastTransfer zip describes the same version as the binary.
 
 ## Check the installed version
@@ -35,29 +35,32 @@ When you can run commands, run `./FastTransfer --version` (Windows: `.\FastTrans
 before building a command; otherwise ask for the version when it matters (a rejected flag, an unexpected
 error).
 
-- **1.3** → use this skill as is.
+- **1.4** → use this skill as is.
+- **1.3** → no mix of `adbc_*` / backup types with DuckDB, no `quack:` server; a DuckDB target can lose rows
+  without an error, and `TIMESTAMPTZ` / large `DECIMAL` from DuckDB can load wrong (troubleshooting.md,
+  version notes): recommend 1.4 when DuckDB or files are involved.
 - **1.2** → no `adbc_informix` (Informix goes through an `odbc` source), no `CHANGES(...)` on backup
   sources, no `bao` / `keyring` stores and no `#Field` on a KeePass entry. With `backup_mssql` and the
   log applied (`.trn` files, `ASOF`), 1.2.x can return missing or wrong rows without an error
-  (troubleshooting.md, version notes): recommend 1.3.
+  (troubleshooting.md, version notes): recommend 1.4.
 - **1.1** → no secret references: a `{secret:...}` is sent to the database as the password itself. Use
   trusted authentication, or a shell variable expanded on the command line (it shows in the process
   list). 1.1.6 has `ASOF(...)`, the `.trn` log backups applied and the TLS profiles; **1.1.0 to 1.1.5
   have none of them and ignore `.trn` files without a word** (the table is read as in the full backup).
   Create from a SQL Server backup takes the declared types from 1.1.4. On 1.1.0: `adbc_db2` refuses a database with a single-byte code page (CCSID 923, 850,
   1252, 5348), and `backup_mssql` has no `ARPEMSBACKUP_DIRECT_IO` / `ARPEMSBACKUP_SINGLE_PASS`.
-  Recommend 1.3.
+  Recommend 1.4.
 - **1.0** → no `--loadmode Create` and no `--inferdatatype`: the target table must exist, and
   `--loadmode Replace` behaves like `Append` there. No `backup_mssql` / `backup_rman` sources. No
   `FASTTRANSFER_ADBC_SSLMODE`: put the driver's `sslmode` in the connection string. With the native SQL
   Server types write a port as `host,port` (`host:port` is accepted from 1.1). A `--query` holding
   `QUALIFY`, a named `WINDOW` or `CONNECT BY` loses that clause when a parallel method adds its
   predicate, and `Ntile` on an Oracle or MySQL source fails with a query and splits the rows wrongly
-  with a table (troubleshooting.md). Recommend 1.3.
+  with a table (troubleshooting.md). Recommend 1.4.
 - **0.18** → as 1.0, and no `adbc_*` types (Db2 goes through `odbc`) and no `Physical`: write the engine
   name instead (`Ctid`, `Rowid`, `Physloc`, `NZDataSlice`, see parallelism.md). Don't use `--useworktables`
   with `msbulk` / `pgcopy`, and avoid `Ntile` / `DataDriven` on a date or timestamp key or on a key
-  holding NULLs: both lose rows without an error there (troubleshooting.md). Recommend 1.3.
+  holding NULLs: both lose rows without an error there (troubleshooting.md). Recommend 1.4.
   Before 0.18.2, always pass `--license` with the full path of the file.
 - **0.17** → as 0.18, and `DBPartition`, `Timepartition` and `FASTTRANSFER_DATEFORMAT` don't exist yet:
   use `DataDriven` (e.g. on `YEAR(col)` or a `$PARTITION` function) or `Ntile` instead.
@@ -75,7 +78,7 @@ error).
    `read_parquet` / `read_json` query (see files.md).
    For a SQL Server `.bak` or an Oracle RMAN backup (1.1+): `backup_mssql` / `backup_rman`,
    `--sourceserver` = the directory of the backup files, `--sourcedatabase` = their names or patterns
-   (`;` separated), no database credentials, and an `adbc_*` target (see connections.md). With
+   (`;` separated), no database credentials, and an `adbc_*` target, or `duckdb` (1.4+) (see connections.md). With
    `backup_mssql` 1.1.6+, add the `.trn` log backups to read the table at the end of the log, or at a
    point in time with `ASOF(ts:...)` / `ASOF(lsn:...)` at the end of `--query`. To load only what
    changed (1.3+, SQL Server and Oracle RMAN), end `--query` with `CHANGES(...)` (connections.md).
@@ -110,33 +113,35 @@ error).
 | MySQL / MariaDB | `mysql` | `mysqlbulk` | – |
 | ClickHouse | `clickhouse` | `clickhousebulk` | – |
 | SAP HANA | `hana` | `hanabulk` | – |
-| DuckDB file | `duckdb` | `duckdb` | – |
-| Files (CSV, Parquet, JSON) | `duckdbstream` | – | – |
-| SQL Server backup files (`.bak`) (1.1+) | `backup_mssql` | – | target must be `adbc_*` |
-| Oracle RMAN backup sets (1.1+) | `backup_rman` | – | target must be `adbc_*` |
+| DuckDB file, or remote DuckDB `quack:host[:port]` (1.4+) | `duckdbstream` (or `duckdb`) | `duckdb` | pairs with `adbc_*` (1.4+) |
+| Files (CSV, Parquet, JSON) | `duckdbstream` | – | pairs with an `adbc_*` target (1.4+) |
+| SQL Server backup files (`.bak`) (1.1+) | `backup_mssql` | – | target must be `adbc_*`, or `duckdb` (1.4+) |
+| Oracle RMAN backup sets (1.1+) | `backup_rman` | – | target must be `adbc_*`, or `duckdb` (1.4+) |
 
 There is no ODBC or OLE DB target. Other sources: connections.md.
 
 **ADBC or native?** The `adbc_*` types use the Arpe ADBC drivers bundled since FastTransfer 1.0 and work
-**only as a pair**: `adbc_*` on the source **and** on the target (any two of the seven). Take the first
-rule that applies:
+**only as a pair**: `adbc_*` on the source **and** on the target (any two of the seven), or, from 1.4,
+DuckDB on one side. Take the first rule that applies:
 
 1. The user names the connection types, or already runs a command: keep them (and mention a known
    limitation of that pair if there is one).
 2. Db2 or Informix is one end and the other end is one of the seven ADBC engines: `adbc_*` on both ends.
 3. Both ends are ADBC engines and the native pair has an entry in troubleshooting.md, "Known
-   limitations in 1.1 to 1.3": when the user's table is known to hit it (e.g. the column types named there),
+   limitations in 1.1 to 1.4": when the user's table is known to hit it (e.g. the column types named there),
    write the `adbc_*` pair and say why; when unknown, write the native command and mention the
    limitation and the `adbc_*` alternative in one sentence. `adbc_*` needs the ADBC driver block in
    the license.
-4. Otherwise: the native types.
+4. DuckDB is one end (files included), the other is an ADBC engine, and the version is 1.4+: the `adbc_*`
+   type, faster than the native one. Keep the native type when the license has no ADBC driver block.
+5. Otherwise: the native types.
 
 Consequences of the pairing: Db2 to a native-only target (MySQL…) goes through an `odbc` source, nothing
-loads into Db2 from a native-only source, and file imports (`duckdbstream`) always use a native target
-(so not Db2). The same holds for Informix (`adbc_informix`, 1.3+: its port is the DRDA listener,
+loads into Db2 from a native-only source other than DuckDB, and before 1.4 file imports (`duckdbstream`)
+always use a native target (so not Db2). The same holds for Informix (`adbc_informix`, 1.3+: its port is the DRDA listener,
 `9089`, not the SQLI port `9088`; `--sourcedatabase` / `--targetdatabase` required; no integrated
-authentication). A backup source (`backup_mssql`, `backup_rman`, 1.1+) is the one non-`adbc_*` source an
-`adbc_*` target accepts, and it loads into nothing else.
+authentication). An `adbc_*` target also accepts a backup source (`backup_mssql`,
+`backup_rman`, 1.1+) and a DuckDB source (1.4+); a backup loads into `adbc_*` or `duckdb` (1.4+) only.
 
 ## Choosing a parallel method
 
@@ -194,11 +199,11 @@ keep `Physloc`). Then set `--degree` (default `-4` = cores/4; `0` = all cores; `
   fails **after** truncating the target. When the role is unknown, say so, or use a key-based method.
 - `DBPartition` requires `--sourceschema` + `--sourcetable`; `--query` / `--fileinput` are not allowed. On a
   non-partitioned table or an unsupported source it falls back to `None` with a warning.
-- **`adbc_*`**: never mix with a native type (refused before anything runs); Windows x64 and Linux x64
+- **`adbc_*`**: never mix with a native type other than DuckDB (1.4+) (refused before anything runs); Windows x64 and Linux x64
   only (not Linux ARM64); write `--targetschema` / `--targettable` in the exact stored case (`ORDERS` on
   Oracle, Db2 and Teradata, `orders` on PostgreSQL and Informix, unless created with quoted names); no
   `--useworktables`; `--batchsize` has no effect.
-- **Backup sources** (`backup_mssql`, `backup_rman`, 1.1+): `adbc_*` target only (another target is
+- **Backup sources** (`backup_mssql`, `backup_rman`, 1.1+): `adbc_*` target, or `duckdb` (1.4+), only (another target is
   refused before anything runs); Windows x64 and Linux x64 only; `--parallelmethod None` or `Physical`
   only. The source is `--sourceschema` + `--sourcetable`, or a `--query` of the form
   `SELECT * | col [, col...] FROM [schema.]table` (`TOP n` too with `backup_mssql`), optionally ending

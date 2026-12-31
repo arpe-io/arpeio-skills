@@ -102,7 +102,7 @@ and to confirm against the official docs when the installed product is newer.
 | Skill | Product version |
 |---|---|
 | `fastbcp` | FastBCP 1.9.0 |
-| `fasttransfer` | FastTransfer 1.3.0 |
+| `fasttransfer` | FastTransfer 1.4.0 |
 | `migratorxpress` | MigratorXpress 0.8.0 |
 | `lakexpress` | LakeXpress 0.7.1 |
 | `arpeio-adbc-drivers` | ArpeMSSQL 0.8.0, ArpePGSQL 0.5.2, ArpeOracle 0.4.5, ArpeNetezza 0.3.9, ArpeTeradata 0.3.6, ArpeDb2 0.4.0, ArpeInformix 0.2.10 |
