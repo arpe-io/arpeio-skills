@@ -14,9 +14,9 @@ FastTransfer reads files through its embedded DuckDB engine. The source is an in
 - Use `--mapmethod "Name"` for file imports, so columns are matched to the target by name.
 - The target table must already exist, or be created by `--loadmode Create` (1.1+; with
   `--inferdatatype best` the files are profiled to pick the column types, see parameters.md).
-- The target is a native type (`msbulk`, `pgcopy`…): the
-  `adbc_*` targets only accept an `adbc_*` source, so not `duckdbstream`. Files therefore cannot be
-  loaded into Db2 (whose only target type is `adbc_db2`) in one run.
+- The target is a native type (`msbulk`, `pgcopy`…) or, from 1.4, an `adbc_*` type (faster, and the only
+  way into Db2 and Informix; needs the ADBC driver block in the license) or a `.duckdb` file. Before 1.4 the
+  `adbc_*` targets refuse `duckdbstream`.
 - The query uses **DuckDB SQL**, whatever the target engine. That includes `--distributekeycolumn`
   expressions and `--datadrivenquery`.
 - Paths are local or UNC paths, as seen by the machine (or container) running FastTransfer. Globs

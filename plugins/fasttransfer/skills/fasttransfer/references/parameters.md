@@ -6,7 +6,7 @@ Generate **long flags only**, spelled exactly as below.
 
 | Flag | Value |
 |---|---|
-| `--sourceconnectiontype` | `mssql`, `msoledbsql`, `pgsql`, `pgcopy`, `mysql`, `oraodp`, `hana`, `teradata`, `nzsql`, `nzbulk`, `nzoledb`, `clickhouse`, `duckdb`, `duckdbstream`, `odbc`, `oledb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` target); 1.1+: `backup_mssql`, `backup_rman` (only with an `adbc_*` target) |
+| `--sourceconnectiontype` | `mssql`, `msoledbsql`, `pgsql`, `pgcopy`, `mysql`, `oraodp`, `hana`, `teradata`, `nzsql`, `nzbulk`, `nzoledb`, `clickhouse`, `duckdb`, `duckdbstream`, `odbc`, `oledb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` target, or `duckdb` 1.4+); 1.1+: `backup_mssql`, `backup_rman` (only with an `adbc_*` target) |
 | `--sourceserver` | server (see [connections.md](connections.md)); `backup_*`: directory of the backup files |
 | `--sourcedatabase` | database; `backup_*`: backup file names or patterns, `;` separated |
 | `--sourcetrusted` | switch: integrated auth |
@@ -32,7 +32,7 @@ allowed with `--parallelmethod DBPartition`.
 | Flag | Value |
 |---|---|
 | `--targetconnectiontype` | `msbulk`, `pgcopy`, `pgsql`, `orabulk`, `oradirect`, `mysqlbulk`, `clickhousebulk`, `hanabulk`, `teradata`, `nzbulk`, `duckdb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` source) |
-| `--targetserver` | server, or DuckDB file path |
+| `--targetserver` | server, DuckDB file path, or `quack:host[:port]` (1.4+) |
 | `--targetdatabase` | database |
 | `--targettrusted` | switch: integrated auth |
 | `--targetuser` / `--targetpassword` | credentials; the password can be a secret reference `'{secret:<store>:<path>}'` (1.2+, secrets.md) |
@@ -47,7 +47,7 @@ allowed with `--parallelmethod DBPartition`.
 | `--loadmode` | `Append` | `Append`, `Truncate` (empties the target table first), `Create` (1.1+: creates the target table from the source when it does not exist, then loads it; when the table exists, truncates it and loads it). `Replace` is an alias of `Create` since 1.1 and behaved like `Append` before: don't generate it |
 | `--inferdatatype` (1.1+) | `fast` | With `--loadmode Create`, how the column types of the created table are derived: `fast` (source metadata, no row read), `allvarchar` (every column as text), `best` (profiling scan of the source data: Oracle sources and files read through DuckDB; as `fast` for the others). Ignored, with a warning, with another load mode |
 | `--mapmethod` | `Position` | `Position` (column order), `Name` (case-insensitive name match; target columns without a source match are ignored, and stay NULL) |
-| `--batchsize` | `1048576` | rows per bulk batch. No effect with an `adbc_*` target (the drivers size their own batches) |
+| `--batchsize` | `1048576` (`hanabulk`: `2000` since 1.4) | rows per bulk batch. Before 1.4 always set it for `hanabulk`: with the default the load seems to hang. No effect with an `adbc_*` target (the drivers size their own batches) |
 | `--useworktables` | off | switch: load through intermediate work tables. Rare cases, e.g. a clustered columnstore index on the target. **1.0+ only** with `msbulk` / `pgcopy` (older versions load nothing and exit 0, see troubleshooting.md). Refused with an `adbc_*` target |
 
 Batch size guidance from the docs:
@@ -59,7 +59,7 @@ Batch size guidance from the docs:
 | `orabulk` | 100,000 – 500,000 |
 | `oradirect` | 1,000 – 10,000 |
 | `clickhousebulk` | 10,000 – 1,000,000 |
-| `hanabulk` | 5,000 – 10,000 |
+| `hanabulk` | 2,000 – 5,000 |
 
 ## Creating the target table (`--loadmode Create`, 1.1+)
 
@@ -145,7 +145,7 @@ is ignored with a warning.
   bytes (4 bytes per character in utf8mb4): a table above that limit is not created. Create it yourself,
   with `TEXT` columns where needed, and load it with `--loadmode Truncate`.
 - **SQL Server target**: NaN and infinity are refused in `REAL` and `FLOAT` columns.
-- **Db2 source with a `--query`**: the precise types need a **user temporary table space**, which a Db2
+- **Db2 source with a `--query`, before 1.4**: the precise types need a **user temporary table space**, which a Db2
   database does not have by default. Without one (warning "The precise source types could not be read")
   a `DATE` becomes a `TIMESTAMP` and text lengths are lost, and a load to a Db2 target then fails. Use
   `--sourceschema` + `--sourcetable`, or ask the DBA for `CREATE USER TEMPORARY TABLESPACE`.
@@ -153,9 +153,9 @@ is ignored with a warning.
   without an error.
 - **MySQL source**: a `TIME` is a duration; a value outside 00:00:00 to 23:59:59 fails on a target `TIME`
   column.
-- Tested on SQL Server, PostgreSQL, Oracle, MySQL, Db2, Teradata (as a source) and DuckDB files. Not
-  tested in 1.1.0: ClickHouse, Netezza and SAP HANA (source or target), Teradata as a target, and the
-  backup sources. More limits: troubleshooting.md, "Known limitations in 1.1".
+- Tested on SQL Server, PostgreSQL, Oracle, MySQL, Db2, Teradata (as a source), DuckDB files and, in 1.4,
+  SAP HANA and Teradata as a target. Not tested in 1.1.0: ClickHouse, Netezza, and the backup sources. Before
+  1.4, a SAP HANA source adds a `$rowid$` column to the created table: create the table by hand. More limits: troubleshooting.md, "Known limitations in 1.1".
 
 ## Parallelism
 
