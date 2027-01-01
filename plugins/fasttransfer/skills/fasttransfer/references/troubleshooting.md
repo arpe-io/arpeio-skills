@@ -3,8 +3,8 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel debug` (or `verbose`) and a recognisable `--runid`.
-2. Check `--version`. DuckDB with an `adbc_*` or backup type, `quack:` servers and
-   `FASTTRANSFER_DUCKDB_STORAGE_VERSION` need 1.4; `adbc_informix`, `CHANGES(...)`, the `bao` / `keyring` stores and KeePass `#Field`
+2. Check `--version`. DuckDB with an `adbc_*` or backup type, `quack:` servers,
+   `FASTTRANSFER_DUCKDB_STORAGE_VERSION` and `FASTTRANSFER_TERADATA_STAGING_TABLE` need 1.4; `adbc_informix`, `CHANGES(...)`, the `bao` / `keyring` stores and KeePass `#Field`
    need 1.3; secret references (`{secret:...}`) and the `FASTTRANSFER_SECRETS_*` variables need
    1.2; `ASOF(...)`, the `.trn` log backups applied and the TLS profiles (`FASTTRANSFER_*_STRICT_SECURITY`)
    need 1.1.6; `--loadmode Create`, `--inferdatatype`, the backup sources (`backup_mssql`,
@@ -60,6 +60,10 @@
 | `nzcopy` source type rejected | Not a CLI value. Use `nzsql` (or `nzbulk`, work in progress) |
 | Bulk load times out after 60 minutes (`msbulk`, `orabulk`) | Set `FASTTRANSFER_LOADSTEPTIMEOUT_MINUTES` higher |
 | Slow `msbulk` load into a table with a clustered index | If the source is sorted on that index, set `FASTTRANSFER_SORTEDINPUT=true`. Tune `--batchsize` |
+| `hanabulk` target: the load seems to hang, one core busy (1.3 and older) | Set `--batchsize 2000`. Default since 1.4 |
+| `hanabulk` target: *"Source column type … and destination column type … do not match"*, or *"Column 'BaseTableName' does not belong to table"* from DuckDB (1.3 and older) | Fixed in 1.4. Before, cast the column to the type of the target; no workaround from DuckDB |
+| Tables `FT_staging_…` left in a Teradata database (1.4+) | A run was killed. Check that no run is active, then drop them |
+| Teradata target: the run ends in error because rows are missing (1.4+) | A `SET` table drops duplicate rows. Remove them in the source query, or use a `MULTISET` table |
 | Problems loading into a clustered columnstore table (`msbulk`) | Try `--useworktables`, **on 1.0+ only** (see above) |
 | Run fails although the source and target are fine | A database log sink in `FastTransfer_Settings.json` is unreachable. Fix it or remove that sink |
 | Settings file ignored on Linux | The name is case-sensitive: `FastTransfer_Settings.json`, or pass `--settingsfile` |
@@ -323,10 +327,12 @@ The docs were corrected to match these, but older copies (and other sites) may s
   ArpeNetezza 0.4.3, ArpeDb2 0.4.11, ArpeTeradata 0.4.6, ArpeInformix 0.3.1, ArpeMSBackup 1.0.0,
   ArpeOraBackup 0.6.0.
 - **1.4.0**: DuckDB 2.0; `adbc_*` and backup sources to `duckdb`, `duckdb` / `duckdbstream` to `adbc_*`;
-  DuckDB to a `.duckdb` file in one statement; remote DuckDB (`quack:`); `FASTTRANSFER_DUCKDB_STORAGE_VERSION`.
-  Fixed: a `duckdb` target lost rows with exit code 0; `TIMESTAMPTZ` shifted and `DECIMAL` above 28 digits
+  DuckDB to a `.duckdb` file in one statement; remote DuckDB (`quack:`); `FASTTRANSFER_DUCKDB_STORAGE_VERSION`;
+  Teradata targets through staging tables (`FASTTRANSFER_TERADATA_STAGING_TABLE`), several times faster; `hanabulk`
+  usable with its default settings.
+  Fixed: a `DECIMAL` above 28 digits from SAP HANA was rounded without an error; a `duckdb` target lost rows with exit code 0; `TIMESTAMPTZ` shifted and `DECIMAL` above 28 digits
   cut from DuckDB to a native target; `oradirect` failed on any `TIMESTAMP` column; `--loadmode Create` from
   a Db2 query needs no user temporary table space. **Behaviour changes**: new `.duckdb` files not readable
-  by DuckDB 1.x by default; `.duckdb` sources read-only; a `DECIMAL` above 28 digits stops `pgsql`,
-  `hanabulk`, `nzbulk`, `teradata`; `FastTransfer_Settings.json` next to the executable is now read. Bundled
+  by DuckDB 1.x by default; `.duckdb` sources read-only; a `DECIMAL` above 28 digits from DuckDB or SAP HANA
+  stops `pgsql`, `hanabulk`, `nzbulk`, `teradata`; a parallel Teradata load creates and drops `FT_staging_…` tables; `FastTransfer_Settings.json` next to the executable is now read. Bundled
   drivers: those of 1.3.0.

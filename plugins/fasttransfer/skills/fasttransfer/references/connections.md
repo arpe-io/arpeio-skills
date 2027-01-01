@@ -190,7 +190,7 @@ The drivers need an **ARPE ADBC DRIVER** licence block, in addition to the FastT
 | Topic | With `adbc_*` |
 |---|---|
 | Mixing with a native type | Refused before anything runs (so `--loadmode Truncate` empties nothing) |
-| `--useworktables` | Refused with an ADBC target: the parallel streams load the target table directly |
+| `--useworktables` | Refused with an ADBC target: the parallel streams load the target table directly (`adbc_teradata` since 1.4: through staging tables, see `FASTTRANSFER_TERADATA_STAGING_TABLE` in environment.md) |
 | `--batchsize` | No effect (a warning says so): the drivers size their own batches |
 | `--mapmethod Name` | Works; target columns with no source column stay NULL |
 | Parallel methods | All of them. `Physical` for `adbc_pgsql`, `adbc_oracle`, `adbc_mssql`, `adbc_netezza`; `DBPartition` for `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_teradata`, `adbc_db2` (see parallelism.md). Informix (1.3+): neither `Physical` (refused) nor `DBPartition` (falls back to `None`) |
