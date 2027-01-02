@@ -3,7 +3,7 @@
 ## First steps when a run fails
 
 1. Re-run with `--loglevel debug` (or `verbose`) and a recognisable `--runid`.
-2. Check `--version`. DuckDB with an `adbc_*` or backup type, `quack:` servers,
+2. Check `--version`. `--loadmode Merge`, `--keycolumns` and `UNION` in `--query` need 1.5; DuckDB with an `adbc_*` or backup type, `quack:` servers,
    `FASTTRANSFER_DUCKDB_STORAGE_VERSION` and `FASTTRANSFER_TERADATA_STAGING_TABLE` need 1.4; `adbc_informix`, `CHANGES(...)`, the `bao` / `keyring` stores and KeePass `#Field`
    need 1.3; secret references (`{secret:...}`) and the `FASTTRANSFER_SECRETS_*` variables need
    1.2; `ASOF(...)`, the `.trn` log backups applied and the TLS profiles (`FASTTRANSFER_*_STRICT_SECURITY`)
@@ -24,7 +24,14 @@
 | "Failed parsing parameters" | A flag name or value is wrong. Check the exact spelling: `--sourceconnectstring` (not `--sourceconnectionstring`), `--degree` (not `--paralleldegree`), and allowed values (e.g. `--targetconnectiontype msbulk`, not `mssql`). `adbc_*` and `Physical` are rejected this way before 1.0; `backup_mssql`, `backup_rman`, `--loadmode Create` and `--inferdatatype` before 1.1. Since 1.1 an empty or stray argument also ends here (it crashed before) |
 | Target table does not exist | Create the table first with compatible column types, or let FastTransfer create it with `--loadmode Create` (1.1+, see [parameters.md](parameters.md)). Before 1.1 FastTransfer never creates tables |
 | After an upgrade to 1.1, a script with `--loadmode Replace` empties the target table | `Replace` is an alias of `Create` since 1.1: it creates the table, or **truncates** it when it exists. Up to 1.0 it behaved like `Append`. Write `Append` to keep the rows |
-| Columns land in the wrong target columns, or types fail | The default mapping is by **position**. Use `--mapmethod Name` when the column order differs |
+| Columns land in the wrong target columns, or types fail | The default mapping is by **position**. Use `--mapmethod Name` when the column order differs. 1.5+ warns when the same names are in another order |
+| `--mapmethod Name`, `pgcopy` → `pgcopy` or `pgsql` target: values in the wrong columns, exit code 0 (1.4 and older) | **Wrong data silently** when the column order differs. Fixed in 1.5: upgrade, and check the tables loaded this way. Before, list the columns in the target order in `--query` |
+| After an upgrade to 1.5, columns land elsewhere on a `pgsql`, `oradirect` or `teradata` target | `Position`, the default, used to map by name there. Add `--mapmethod Name` |
+| `Merge`: "… key values are present more than once … rows have a NULL", exit code 2 (1.5+) | The target is untouched. Keep one row per key in the query, with no NULL in the key |
+| `Merge`: the target has no primary key, or a ClickHouse table is not a `ReplacingMergeTree` on the key (1.5+) | Give `--keycolumns` |
+| `Merge` does not delete the rows removed from the source (1.5+) | By design. Deletes come only from a backup source with `CHANGES(..., MODE:net)` |
+| Tables `ft_merge_…` left in the target (1.5+) | A run was killed. Check that no run is active, then drop them |
+| `UNION` in `--query`: *"Specified cast is not valid"* (1.4 and older), or refused with a parallel method (1.5+) | 1.5 with `--parallelmethod None`, or a view |
 | "Set a Distribute Key Column when using … method" | `Random`, `Ntile`, `RangeId`, `DataDriven`, `Timepartition` need `--distributekeycolumn` |
 | `DBPartition` or `Timepartition` rejected | Needs 0.18. On 0.17 use `DataDriven` (see [parallelism.md](parallelism.md)) |
 | `DBPartition` with `--query` / `--fileinput` | Not allowed. Give `--sourceschema` + `--sourcetable`; to filter rows, use another method |
@@ -156,7 +163,8 @@
 | "The query reads ASOF(…) and CHANGES(…): the table at a point, or its changes between two, not both." | Keep one of the two |
 | "… the source connection string sets …changes…: ask for the changes once." | Keep the `CHANGES` clause or the `changes` option, not both |
 | `CHANGES` on SQL Server stops at the first update | `all` and `net` need Change Data Capture on a rowstore table, turned on before the changes; `deletes_only` does not |
-| `CHANGES`: the changes stop early, no error | The table was dropped or truncated: `adbc.arpemsbackup.changes_on_drop_truncate=refuse` makes the run stop there |
+| `CHANGES`: the changes stop early, no error | The table was dropped or truncated: `adbc.arpemsbackup.changes_on_drop_truncate=refuse` makes the run stop there (the default with `--loadmode Merge`, 1.5+) |
+| `Merge` with `CHANGES` refused: `MODE:all`, `MODE:deletes_only`, or no `__action` in the query (1.5+) | `MODE:net`, with `__action` in the query (or `*`), or `WHERE __action IN ('I', 'U')` to leave the deletes out |
 | An entry of `--sourcedatabase` matches no file | The run stops, naming it. Check the directory in `--sourceserver` and the names or patterns |
 | The run stops naming a backup that cannot be used (a differential without its full backup, a missing stripe or piece, a backup still being written…) | By design, rather than reading older data without saying so; the target is untouched, `Truncate` included. Give the missing files, wait for the backup, or leave it out of `--sourcedatabase`. `FASTTRANSFER_BACKUP_RESTORE_MODE=best_effort` reads the newest usable version and `FASTTRANSFER_BACKUP_RESTORE_POINT=full` the last full (or level 0) backup: both can read older data |
 | Table not found in the backup | The run stops before any pre-load step. Check `--sourceschema` / `--sourcetable` and the files given |
@@ -174,7 +182,7 @@
 | A point in time is refused naming a table and a transaction | Without accelerated database recovery, a LOB value or a bulk load changed by a transaction still open at the point cannot be rebuilt exactly. Pick another point. In-Memory OLTP tables are not supported; uncompressed log backups of a TDE database need 1.3 |
 | Backup source on Linux ARM64 | Not available: Windows x64 and Linux x64 only |
 
-## Known limitations in 1.1 to 1.4
+## Known limitations in 1.1 to 1.5
 
 - **Native `pgcopy` target from a source that is not `pgcopy`**: `timestamptz` can be shifted by the
   server time zone, without an error. 1.1 fixed the fractional seconds and the binary values (`bytea`
@@ -336,3 +344,10 @@ The docs were corrected to match these, but older copies (and other sites) may s
   by DuckDB 1.x by default; `.duckdb` sources read-only; a `DECIMAL` above 28 digits from DuckDB or SAP HANA
   stops `pgsql`, `hanabulk`, `nzbulk`, `teradata`; a parallel Teradata load creates and drops `FT_staging_…` tables; `FastTransfer_Settings.json` next to the executable is now read. Bundled
   drivers: those of 1.3.0.
+- **1.5.0**: `--loadmode Merge` with `--keycolumns` on every target, and the deletes of `CHANGES(..., MODE:net)`
+  applied to the target; `FASTTRANSFER_MERGE_TEMP_TABLE_TYPE` / `_SCHEMA` / `_DATASPACE`; `UNION`, `INTERSECT`,
+  `EXCEPT` / `MINUS` and `WITH` in the source query with `--parallelmethod None`. Fixed: `--mapmethod Name` loaded
+  columns in the wrong ones without an error (`pgcopy` → `pgcopy`, `pgsql` target), failed on `mysqlbulk`,
+  `oradirect`, `clickhousebulk` and `pgcopy` with some column orders, and was not taken by `teradata`; column names that
+  need quotes on `orabulk` and `clickhousebulk`; generated columns of a SAP HANA target. **Behaviour change**:
+  `--mapmethod Position` maps by position on `pgsql`, `oradirect` and `teradata` too. Bundled drivers: those of 1.3.0.

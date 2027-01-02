@@ -557,6 +557,52 @@ primary key, and Change Data Capture for `net` on a rowstore table.
   --degree 4
 ```
 
+## PostgreSQL → SQL Server, only what changed, merged by key (PowerShell, 1.5+)
+
+The rows updated since a date are updated in the target, the new ones inserted. The rows deleted in the source stay
+in the target.
+
+```powershell
+.\FastTransfer.exe `
+  --sourceconnectiontype "pgcopy" `
+  --sourceserver "pghost:5432" `
+  --sourceuser "app" `
+  --sourcepassword '{secret:wincred:SALES_app}' `
+  --sourcedatabase "sales" `
+  --query "SELECT * FROM public.orders WHERE updated_at >= '2027-01-01'" `
+  --targetconnectiontype "msbulk" `
+  --targetserver "localhost" `
+  --targettrusted `
+  --targetdatabase "dwh" `
+  --targetschema "dbo" `
+  --targettable "orders" `
+  --loadmode "Merge" `
+  --keycolumns "order_id" `
+  --mapmethod "Name"
+```
+
+## SQL Server log backups → PostgreSQL, a copy kept up to date, deletes included (Linux, 1.5+)
+
+The lower bound is the upper bound of the previous run. Same prerequisites as the net changes above.
+
+```bash
+./FastTransfer \
+  --sourceconnectiontype "backup_mssql" \
+  --sourceserver "/backups/erp" \
+  --sourcedatabase "erp_full.bak;erp_log_*.trn" \
+  --query "SELECT * FROM dbo.orders CHANGES(FROMLSN:0000002E:00000191:0001, TOLSN:0000002F:00000038:0001, MODE:net)" \
+  --targetconnectiontype "adbc_pgsql" \
+  --targetserver "pghost:5432" \
+  --targetuser "loader" \
+  --targetpassword '{secret:file:dwh_loader}' \
+  --targetdatabase "dwh" \
+  --targetschema "public" \
+  --targettable "orders" \
+  --loadmode "Merge" \
+  --keycolumns "order_id" \
+  --mapmethod "Name"
+```
+
 ## Docker: CSV files → SQL Server
 
 See [environment.md](environment.md#docker).
