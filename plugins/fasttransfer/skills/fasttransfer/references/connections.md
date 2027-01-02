@@ -192,7 +192,8 @@ The drivers need an **ARPE ADBC DRIVER** licence block, in addition to the FastT
 | Mixing with a native type | Refused before anything runs (so `--loadmode Truncate` empties nothing) |
 | `--useworktables` | Refused with an ADBC target: the parallel streams load the target table directly (`adbc_teradata` since 1.4: through staging tables, see `FASTTRANSFER_TERADATA_STAGING_TABLE` in environment.md) |
 | `--batchsize` | No effect (a warning says so): the drivers size their own batches |
-| `--mapmethod Name` | Works; target columns with no source column stay NULL |
+| `--mapmethod Name` | Works; target columns with no source column stay NULL. A source column that has the name of a computed column of the target is refused: leave it out of the query |
+| `--loadmode Merge` (1.5+) | Works, with every parallel method: a staging table of its own, see parameters.md |
 | Parallel methods | All of them. `Physical` for `adbc_pgsql`, `adbc_oracle`, `adbc_mssql`, `adbc_netezza`; `DBPartition` for `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_teradata`, `adbc_db2` (see parallelism.md). Informix (1.3+): neither `Physical` (refused) nor `DBPartition` (falls back to `None`) |
 | Parallel load into `adbc_mssql` | A target with a clustered index (rowstore or columnstore) is loaded without TABLOCK so the streams run together; a heap keeps TABLOCK. A heap with a nonclustered index loads one stream at a time |
 | Connection retry | A connection that cannot be made is tried again, up to 4 times over 10 seconds; a refused logon is not retried |
@@ -423,6 +424,15 @@ inserts, updates and deletes committed between two points of the log. No query o
 - **Oracle**: the backup and those of the archived logs (`BACKUP ARCHIVELOG`), e.g.
   `--sourcedatabase "l0/*;arch/*"`; updates need `ALTER TABLE … ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS`.
 - `--loadmode Create` creates the target with these columns; `Physical` streams read the same changes.
+- **Applied to a copy of the table, deletes included (1.5+)**: `MODE:net` with `--loadmode Merge`,
+  `--keycolumns` = the primary key of the source, and `--mapmethod Name` (the technical columns are then left out of
+  the target). `I` and `U` are inserted or updated, `D` deleted, in one transaction. `__action` must be in the query,
+  by its name or with `*`; `WHERE __action IN ('I', 'U')` keeps the deleted rows. `MODE:all`, `MODE:deletes_only` and
+  `WHERE __action = 'DELETES'` are refused. The copy must exist, with its primary key, and be as the table was at the
+  lower bound. **Start each run where the previous one ended** (`TOLSN` / `TOSCN` of one run =
+  `FROMLSN` / `FROMSCN` of the next): a row inserted then deleted in the window is not in the net changes, and would
+  stay in the copy if an earlier run had put it there. The same window twice is safe. With `Merge`, a table dropped or
+  truncated stops the run on both types.
   Refused with `ASOF`, or when the connection string already sets the `changes` option.
 
 ### The backup index
@@ -456,7 +466,7 @@ for `FASTTRANSFER_INDEX_DIR`. Prefer the usual flags when no driver option is ne
 
 ### Limits
 
-- The target must be an `adbc_*` type.
+- The target must be an `adbc_*` type, or `duckdb` (1.4+).
 - Only the `None` and `Physical` parallel methods.
 - A query reads one table: no join, no `WHERE` on its columns, but a subset of the columns works.
 - Not available on Linux ARM64.

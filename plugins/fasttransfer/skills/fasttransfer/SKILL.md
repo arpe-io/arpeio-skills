@@ -1,23 +1,24 @@
 ---
 name: fasttransfer
-description: Build, fix, explain or run FastTransfer command lines. FastTransfer (by arpe.io) is a high-performance bulk transfer tool that copies data in parallel between databases (SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2 and Informix, DuckDB, ODBC/OLE DB sources), natively or through the bundled arpe.io ADBC drivers, loads tables, or only their changes, straight from SQL Server (.bak, .trn) and Oracle RMAN backups without restoring them, reads passwords as secret references (Credential Manager, KeePass, OpenBao / Vault, secret files, environment variables), imports CSV, Parquet and JSON files through DuckDB, and can create the target table. Use when the user mentions FastTransfer, or wants to copy / migrate / load a table or query from one database to another, bulk load files into a database, choose a parallel transfer method, or troubleshoot a FastTransfer run.
+description: Build, fix, explain or run FastTransfer command lines. FastTransfer (by arpe.io) is a high-performance bulk transfer tool that copies data in parallel between databases (SQL Server, PostgreSQL, Oracle, MySQL, ClickHouse, SAP HANA, Teradata, Netezza, IBM Db2 and Informix, DuckDB, ODBC/OLE DB sources), natively or through the bundled arpe.io ADBC drivers, loads tables, or only their changes, straight from SQL Server (.bak, .trn) and Oracle RMAN backups without restoring them, reads passwords as secret references (Credential Manager, KeePass, OpenBao / Vault, secret files, environment variables), imports CSV, Parquet and JSON files through DuckDB, and can create the target table or merge (upsert) into it. Use when the user mentions FastTransfer, or wants to copy / migrate / load a table or query from one database to another, bulk load files into a database, choose a parallel transfer method, or troubleshoot a FastTransfer run.
 ---
 
 # FastTransfer
 
 FastTransfer reads a table or query from a **source** and bulk loads it into a **table** on a
 **target**, optionally in parallel. The table exists already, or FastTransfer creates it
-(`--loadmode Create`, 1.1+). One run = one source (table, query, files or backup) → one target table.
+(`--loadmode Create`, 1.1+). The rows are added, replace the content, or are merged by key
+(`--loadmode Merge`, 1.5+). One run = one source (table, query, files or backup) → one target table.
 
 Goal: produce **one correct, copy-pasteable command** for the user's OS and shell, built only from
 documented parameters. Never invent hosts, credentials, table or column names, or paths: ask.
 
-Facts below reflect FastTransfer **1.4.0**. Detailed references (load only what you need):
+Facts below reflect FastTransfer **1.5.0**. Detailed references (load only what you need):
 
 | Need | File |
 |---|---|
 | Source and target connection types, ADBC (`adbc_*`), backup sources (`backup_*`), server formats, auth, connection strings | [references/connections.md](references/connections.md) |
-| Every CLI flag with defaults and allowed values; creating the target table (`--loadmode Create`, `--inferdatatype`) | [references/parameters.md](references/parameters.md) |
+| Every CLI flag with defaults and allowed values; creating the target table (`--loadmode Create`, `--inferdatatype`); merging into it (`--loadmode Merge`, `--keycolumns`) | [references/parameters.md](references/parameters.md) |
 | Parallel methods, distribute key, degree | [references/parallelism.md](references/parallelism.md) |
 | Importing CSV, Parquet, JSON files (DuckDB `read_*`) | [references/files.md](references/files.md) |
 | Passwords as secret references (`{secret:...}`, 1.2+; OpenBao / Vault and keyring 1.3+): stores, settings, examples | [references/secrets.md](references/secrets.md) |
@@ -26,7 +27,7 @@ Facts below reflect FastTransfer **1.4.0**. Detailed references (load only what 
 | Pitfalls, known limitations, version notes | [references/troubleshooting.md](references/troubleshooting.md) |
 
 If something is not covered there, read the official docs instead of guessing:
-https://fasttransfer-docs.arpe.io/latest/llms-full.txt (1.4; the 1.3 pages are under `/1.3/`). The
+https://fasttransfer-docs.arpe.io/latest/llms-full.txt (1.5; the 1.4 pages are under `/1.4/`). The
 `README.md` shipped in the FastTransfer zip describes the same version as the binary.
 
 ## Check the installed version
@@ -35,32 +36,36 @@ When you can run commands, run `./FastTransfer --version` (Windows: `.\FastTrans
 before building a command; otherwise ask for the version when it matters (a rejected flag, an unexpected
 error).
 
-- **1.4** → use this skill as is.
+- **1.5** → use this skill as is.
+- **1.4** → no `--loadmode Merge` and no `--keycolumns`; no `UNION`, `INTERSECT`, `EXCEPT` in `--query`. Don't use
+  `--mapmethod Name` from `pgcopy` to `pgcopy` nor with a `pgsql` target: columns in another order load into the
+  wrong ones, without an error (1.4 and older). `Position` maps by name on `pgsql`, `oradirect` and `teradata`
+  targets. Recommend 1.5.
 - **1.3** → no mix of `adbc_*` / backup types with DuckDB, no `quack:` server; a DuckDB target can lose rows
   without an error, and `TIMESTAMPTZ` / large `DECIMAL` from DuckDB can load wrong (troubleshooting.md,
-  version notes): recommend 1.4 when DuckDB or files are involved.
+  version notes): recommend 1.5 when DuckDB or files are involved.
 - **1.2** → no `adbc_informix` (Informix goes through an `odbc` source), no `CHANGES(...)` on backup
   sources, no `bao` / `keyring` stores and no `#Field` on a KeePass entry. With `backup_mssql` and the
   log applied (`.trn` files, `ASOF`), 1.2.x can return missing or wrong rows without an error
-  (troubleshooting.md, version notes): recommend 1.4.
+  (troubleshooting.md, version notes): recommend 1.5.
 - **1.1** → no secret references: a `{secret:...}` is sent to the database as the password itself. Use
   trusted authentication, or a shell variable expanded on the command line (it shows in the process
   list). 1.1.6 has `ASOF(...)`, the `.trn` log backups applied and the TLS profiles; **1.1.0 to 1.1.5
   have none of them and ignore `.trn` files without a word** (the table is read as in the full backup).
   Create from a SQL Server backup takes the declared types from 1.1.4. On 1.1.0: `adbc_db2` refuses a database with a single-byte code page (CCSID 923, 850,
   1252, 5348), and `backup_mssql` has no `ARPEMSBACKUP_DIRECT_IO` / `ARPEMSBACKUP_SINGLE_PASS`.
-  Recommend 1.4.
+  Recommend 1.5.
 - **1.0** → no `--loadmode Create` and no `--inferdatatype`: the target table must exist, and
   `--loadmode Replace` behaves like `Append` there. No `backup_mssql` / `backup_rman` sources. No
   `FASTTRANSFER_ADBC_SSLMODE`: put the driver's `sslmode` in the connection string. With the native SQL
   Server types write a port as `host,port` (`host:port` is accepted from 1.1). A `--query` holding
   `QUALIFY`, a named `WINDOW` or `CONNECT BY` loses that clause when a parallel method adds its
   predicate, and `Ntile` on an Oracle or MySQL source fails with a query and splits the rows wrongly
-  with a table (troubleshooting.md). Recommend 1.4.
+  with a table (troubleshooting.md). Recommend 1.5.
 - **0.18** → as 1.0, and no `adbc_*` types (Db2 goes through `odbc`) and no `Physical`: write the engine
   name instead (`Ctid`, `Rowid`, `Physloc`, `NZDataSlice`, see parallelism.md). Don't use `--useworktables`
   with `msbulk` / `pgcopy`, and avoid `Ntile` / `DataDriven` on a date or timestamp key or on a key
-  holding NULLs: both lose rows without an error there (troubleshooting.md). Recommend 1.4.
+  holding NULLs: both lose rows without an error there (troubleshooting.md). Recommend 1.5.
   Before 0.18.2, always pass `--license` with the full path of the file.
 - **0.17** → as 0.18, and `DBPartition`, `Timepartition` and `FASTTRANSFER_DATEFORMAT` don't exist yet:
   use `DataDriven` (e.g. on `YEAR(col)` or a `$PARTITION` function) or `Ntile` instead.
@@ -81,14 +86,16 @@ error).
    (`;` separated), no database credentials, and an `adbc_*` target, or `duckdb` (1.4+) (see connections.md). With
    `backup_mssql` 1.1.6+, add the `.trn` log backups to read the table at the end of the log, or at a
    point in time with `ASOF(ts:...)` / `ASOF(lsn:...)` at the end of `--query`. To load only what
-   changed (1.3+, SQL Server and Oracle RMAN), end `--query` with `CHANGES(...)` (connections.md).
+   changed (1.3+, SQL Server and Oracle RMAN), end `--query` with `CHANGES(...)` (connections.md); to keep a
+   copy of the table up to date with them, deletes included, add `--loadmode Merge` (1.5+).
 2. **What to read** – `--sourceschema` + `--sourcetable`, or `--query` / `--fileinput`. If both a table
    and a query are given, the query is used (keep schema/table when the parallel method needs them).
 3. **Target** – engine → `--targetconnectiontype` (table below); `--targetserver`,
    `--targetdatabase`, auth; **`--targetschema` + `--targettable` are mandatory**.
 4. **Load behaviour** – `--loadmode Append` (default), `Truncate`, or `Create` (1.1+: creates the target
    table from the source when it is missing, truncates it when it exists; `--inferdatatype` chooses how
-   the column types are derived, see parameters.md); `--mapmethod Position` (default) or `Name`;
+   the column types are derived, see parameters.md), or `Merge` (1.5+: updates the rows whose key is in the target,
+   inserts the others, `--keycolumns` or the primary key of the target); `--mapmethod Position` (default) or `Name`;
    optional `--batchsize`.
 5. **Parallelism** – only for large volumes (docs: more than about 1M cells). Pick the method below.
 6. **Ops** – `--runid`, `--loglevel`, `--nobanner` for scripts, and the license: a license file is
@@ -128,7 +135,7 @@ DuckDB on one side. Take the first rule that applies:
    limitation of that pair if there is one).
 2. Db2 or Informix is one end and the other end is one of the seven ADBC engines: `adbc_*` on both ends.
 3. Both ends are ADBC engines and the native pair has an entry in troubleshooting.md, "Known
-   limitations in 1.1 to 1.4": when the user's table is known to hit it (e.g. the column types named there),
+   limitations in 1.1 to 1.5": when the user's table is known to hit it (e.g. the column types named there),
    write the `adbc_*` pair and say why; when unknown, write the native command and mention the
    limitation and the `adbc_*` alternative in one sentence. `adbc_*` needs the ADBC driver block in
    the license.
@@ -185,8 +192,17 @@ keep `Physloc`). Then set `--degree` (default `-4` = cores/4; `0` = all cores; `
 - `--inferdatatype` (`fast` by default, `allvarchar`, `best`) only applies with `--loadmode Create`;
   with another load mode it is ignored with a warning. `best` is for an Oracle source and for files; it
   gives the same types as `fast` elsewhere (parameters.md).
+- **"Upsert", "incremental load", "refresh only what changed"** → `--loadmode Merge` on 1.5+. Before 1.5, load a
+  staging table and write the merge in SQL. Rules (parameters.md, "Merging into the target table"):
+  the target table must exist; the key is `--keycolumns "a,b"` or its primary key; duplicate or NULL keys in the
+  source rows stop the run before the target is touched. **`Merge` never deletes** the rows absent from the source,
+  except with a backup source and `CHANGES(..., MODE:net)`: say so to a user who expects deletes from a query.
+- Never invent the key of a `Merge`: take the primary key of the target, or ask.
 - Column mapping is by **position** unless `--mapmethod Name` is set. Use `Name` when the source column
-  order differs from the target, and for file imports.
+  order differs from the target, for file imports, and with `CHANGES(...)`. From 1.5 both work the same way on every
+  target; `Position` warns when the same names are in another order.
+- A `UNION`, `INTERSECT`, `EXCEPT` / `MINUS` in `--query` (1.5+) needs `--parallelmethod None`: a parallel method
+  refuses it. Otherwise one run per branch, with `Append`, or a view.
 - Methods `Random`, `DataDriven`, `RangeId`, `Ntile`, `Timepartition` require `--distributekeycolumn`; FastTransfer stops
   with an error otherwise. Ask for the column if unknown; never guess one.
 - `Physical` (and the deprecated `Ctid`, `Rowid`, `Physloc`) requires `--sourceschema` and
@@ -220,7 +236,9 @@ keep `Physloc`). Then set `--degree` (default `-4` = cores/4; `0` = all cores; `
 - **`CHANGES(...)`** (1.3+): before writing it, check the prerequisites (connections.md): the log backups
   (`.trn`, or RMAN archived logs); on SQL Server a primary key, and Change Data Capture for `all` / `net`
   on a rowstore table; on Oracle, supplemental logging of all columns for updates. They must have been in
-  place **before** the changes to read. It cannot be combined with `ASOF`.
+  place **before** the changes to read. It cannot be combined with `ASOF`. To apply them to a copy of the table
+  (1.5+): `MODE:net`, `--loadmode Merge`, `--keycolumns` = the primary key of the source, `--mapmethod Name`, and
+  the lower bound = the upper bound of the previous run.
 - SQL Server `--sourceserver` / `--targetserver`: `host`, `host:port` (1.1+), `host,port`,
   `host\INSTANCE` or `host\INSTANCE,port`. Never `tcp:host` nor `host\INSTANCE:port`: 1.1 refuses them
   before any connection.

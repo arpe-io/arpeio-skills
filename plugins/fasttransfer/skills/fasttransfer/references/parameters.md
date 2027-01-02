@@ -1,4 +1,4 @@
-# FastTransfer – CLI parameter reference (1.3)
+# FastTransfer – CLI parameter reference (1.5)
 
 Generate **long flags only**, spelled exactly as below.
 
@@ -6,7 +6,7 @@ Generate **long flags only**, spelled exactly as below.
 
 | Flag | Value |
 |---|---|
-| `--sourceconnectiontype` | `mssql`, `msoledbsql`, `pgsql`, `pgcopy`, `mysql`, `oraodp`, `hana`, `teradata`, `nzsql`, `nzbulk`, `nzoledb`, `clickhouse`, `duckdb`, `duckdbstream`, `odbc`, `oledb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` target, or `duckdb` 1.4+); 1.1+: `backup_mssql`, `backup_rman` (only with an `adbc_*` target) |
+| `--sourceconnectiontype` | `mssql`, `msoledbsql`, `pgsql`, `pgcopy`, `mysql`, `oraodp`, `hana`, `teradata`, `nzsql`, `nzbulk`, `nzoledb`, `clickhouse`, `duckdb`, `duckdbstream`, `odbc`, `oledb`; 1.0+: `adbc_mssql`, `adbc_pgsql`, `adbc_oracle`, `adbc_netezza`, `adbc_db2`, `adbc_teradata`, `adbc_informix` (1.3+) (only with an `adbc_*` target, or `duckdb` 1.4+); 1.1+: `backup_mssql`, `backup_rman` (only with an `adbc_*` target, or `duckdb` 1.4+) |
 | `--sourceserver` | server (see [connections.md](connections.md)); `backup_*`: directory of the backup files |
 | `--sourcedatabase` | database; `backup_*`: backup file names or patterns, `;` separated |
 | `--sourcetrusted` | switch: integrated auth |
@@ -27,6 +27,12 @@ Generate **long flags only**, spelled exactly as below.
 A table or a query is mandatory. `--query` and `--fileinput` are mutually exclusive, and neither is
 allowed with `--parallelmethod DBPartition`.
 
+`UNION`, `INTERSECT`, `EXCEPT` / `MINUS` (1.5+): with `--parallelmethod None` only, every load mode included; a
+parallel method refuses them before the target is touched. Before 1.5 they stop with *"Specified cast is not
+valid"*. A `WITH ... SELECT` and a final `ORDER BY` load with `None`; with a parallel method a `WITH` works or not,
+depending on the method and the engine: prefer a view. On Oracle, write a derived table without an alias:
+`FROM (SELECT ...)`. `OPTION (...)`, `WITH UR` and `ORDER SIBLINGS BY` are not read.
+
 ## Target
 
 | Flag | Value |
@@ -44,11 +50,12 @@ allowed with `--parallelmethod DBPartition`.
 
 | Flag | Default | Values |
 |---|---|---|
-| `--loadmode` | `Append` | `Append`, `Truncate` (empties the target table first), `Create` (1.1+: creates the target table from the source when it does not exist, then loads it; when the table exists, truncates it and loads it). `Replace` is an alias of `Create` since 1.1 and behaved like `Append` before: don't generate it |
+| `--loadmode` | `Append` | `Append`, `Truncate` (empties the target table first), `Create` (1.1+: creates the target table from the source when it does not exist, then loads it; when the table exists, truncates it and loads it). `Merge` (1.5+: updates the rows whose key is in the target, inserts the others, see below). `Replace` is an alias of `Create` since 1.1 and behaved like `Append` before: don't generate it |
+| `--keycolumns` (1.5+) | primary key of the target | With `--loadmode Merge`, the target columns that identify a row, separated by commas: `"order_id"`, `"order_id, line_number"`. A name holding a comma goes in double quotes. Ignored, with a warning, with another load mode |
 | `--inferdatatype` (1.1+) | `fast` | With `--loadmode Create`, how the column types of the created table are derived: `fast` (source metadata, no row read), `allvarchar` (every column as text), `best` (profiling scan of the source data: Oracle sources and files read through DuckDB; as `fast` for the others). Ignored, with a warning, with another load mode |
-| `--mapmethod` | `Position` | `Position` (column order), `Name` (case-insensitive name match; target columns without a source match are ignored, and stay NULL) |
+| `--mapmethod` | `Position` | `Position` (first column to first column, whatever the names), `Name` (case-insensitive name match; the columns of one side only are left out, with a warning from 1.5, and the target ones stay NULL or at their default). From 1.5 the same on every target. **1.4 and older**: `Name` from `pgcopy` to `pgcopy` and with a `pgsql` target loads columns in another order into the wrong ones, without an error; `Position` maps by name on `pgsql`, `oradirect` and `teradata` |
 | `--batchsize` | `1048576` (`hanabulk`: `2000` since 1.4) | rows per bulk batch. Before 1.4 always set it for `hanabulk`: with the default the load seems to hang. No effect with an `adbc_*` target (the drivers size their own batches) |
-| `--useworktables` | off | switch: load through intermediate work tables. Rare cases, e.g. a clustered columnstore index on the target. **1.0+ only** with `msbulk` / `pgcopy` (older versions load nothing and exit 0, see troubleshooting.md). Refused with an `adbc_*` target |
+| `--useworktables` | off | switch: load through intermediate work tables. Rare cases, e.g. a clustered columnstore index on the target. **1.0+ only** with `msbulk` / `pgcopy` (older versions load nothing and exit 0, see troubleshooting.md). Refused with an `adbc_*` target. Not used with `--loadmode Merge` |
 
 Batch size guidance from the docs:
 
@@ -156,6 +163,33 @@ is ignored with a warning.
 - Tested on SQL Server, PostgreSQL, Oracle, MySQL, Db2, Teradata (as a source), DuckDB files and, in 1.4,
   SAP HANA and Teradata as a target. Not tested in 1.1.0: ClickHouse, Netezza, and the backup sources. Before
   1.4, a SAP HANA source adds a `$rowid$` column to the created table: create the table by hand. More limits: troubleshooting.md, "Known limitations in 1.1".
+
+## Merging into the target table (`--loadmode Merge`, 1.5+)
+
+The source rows are loaded into a staging table, with the parallel method asked for. Then the keys are checked, and
+one transaction updates the rows whose key is in the target and inserts the others. An error leaves the target as
+it was. Every source type and every target type (Netezza not tested).
+
+| Topic | Behaviour |
+|---|---|
+| Target table | Must exist: load it once with `--loadmode Create`, then add its primary key |
+| Key | `--keycolumns`, else the primary key of the target. Neither: the run stops. A unique index on the key makes the merge faster and guarantees it; without one, a warning |
+| Duplicate or NULL keys in the source rows | Exit code 2 with the number of keys, before the target is touched: remove them in the query (`ROW_NUMBER()`, last version of each key) |
+| Target rows absent from the source | **Kept**. Deleted only with a backup source and `CHANGES(..., MODE:net)`, for the rows whose `__action` is `D` (connections.md) |
+| Target column with no source column | Keeps its value in the rows updated; default or NULL in the rows inserted |
+| Identity column outside the key | Written in the new rows, never updated. Oracle, Db2, SAP HANA `GENERATED ALWAYS`: refused when the source has the column; leave it out, or make it `GENERATED BY DEFAULT` |
+| Log | `Merge : 1200 rows inserted, 300 rows updated in 850 ms`. Oracle, Db2, Informix and SAP HANA give the total only |
+
+- **ClickHouse** (no transaction): a `ReplacingMergeTree` ordered by the key only gets an `INSERT`, read it with
+  `FINAL`; another `MergeTree` needs `--keycolumns` and gets a `DELETE` then an `INSERT`, and is refused with replicas.
+- **MySQL** tables without transactions (MyISAM), **Informix** databases without logging: an error in the merge step
+  can leave part of the rows. A warning says so.
+- **When to use it**: the fewer rows changed, the more it saves. On 15 M rows, `Merge` of 1% took 3.3 s against 24.7 s
+  for a `Truncate` reload on SQL Server (5.3 s against 14.3 s on PostgreSQL). When a large part of the table changed, a
+  reload can be as fast, but it empties the table during the load.
+- **Staging table**: temporary with `--parallelmethod None`, permanent in the schema of the target with a parallel
+  method (right to create tables needed), dropped at the end. `FASTTRANSFER_MERGE_TEMP_TABLE_TYPE`, `_SCHEMA` and
+  `_DATASPACE` change it (environment.md).
 
 ## Parallelism
 
